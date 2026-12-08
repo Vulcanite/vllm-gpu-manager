@@ -18,7 +18,7 @@ Read [the story behind this project](https://amishtp.tech/blog/vllm-gpu-manager)
 - **KV cache estimation:** Reads downloaded model config files to estimate KV cache bytes per token and required KV memory for `--max-model-len`.
 - **Hugging Face cache management:** Configure the host Hugging Face home directory, list cached models, download models, and delete cached model directories.
 - **Download progress:** Starts model downloads in background Docker containers, tracks bytes on disk against the files being downloaded, and reports failures with the container's exit code and log tail.
-- **Model recommendations:** Ranks an embedded open-source model catalog against detected GPUs, use case, VRAM fit, and estimated speed.
+- **Best fit autofill:** Proposes context, GPU placement, and memory utilization for a selected downloaded model using local metadata and currently available GPUs; no model catalog is required.
 - **HF token handling:** Stores an optional Hugging Face token in `settings.json` with file mode `0600`.
 - **vLLM API key handling:** Stores one optional global vLLM API key, optional per-server keys outside proxy mode, and proxy user API keys for `/v1/` clients.
 - **Optional dashboard authentication:** Protect the web UI and JSON APIs with a simple password-backed session cookie.
@@ -170,7 +170,6 @@ Examples:
 ./vllm-manager model cached
 ./vllm-manager model download Qwen/Qwen2.5-Coder-7B-Instruct
 ./vllm-manager model progress Qwen/Qwen2.5-Coder-7B-Instruct
-./vllm-manager model recommend                     # Show recommended models for detected GPUs
 ./vllm-manager model start Qwen/Qwen2.5-Coder-7B-Instruct --port 8000 --gpus 1 --gpu-ids 0 --mem-util 0.85 --kv-cache-dtype auto
 ./vllm-manager model stop --port 8000
 ./vllm-manager cache delete Qwen/Qwen2.5-Coder-7B-Instruct --yes
@@ -347,18 +346,15 @@ GGUF model downloads are blocked. vLLM's GGUF support is experimental and requir
 
 Only one download operation per model/cache path is allowed at a time.
 
-## Recommended Models
+## Best fit deployment settings
 
-The Recommended Models page and `model recommend` CLI command rank an embedded catalog from `api/data/recommend_models.json` against the GPUs detected on the host. The catalog is intentionally stored as JSON in the repository so open-source contributors can review and extend it without adding runtime services or package dependencies.
+In the **Models → Deploy Server** dialog, select a downloaded model and click **Best fit**. Choose Conversation, Coding, Long documents, or an exact Custom context. Calculate reviews current GPU availability without modifying the form; **Apply settings** fills GPU count/IDs, tensor parallelism, context, and memory utilization. Review the command before deploying.
 
-Catalog fields include:
+Context is dynamic: the same 8 GB GPU can receive different suggestions for models with different weights and KV-cache geometry. Purpose ceilings (32K conversation, 64K coding, 128K documents) are preferences, not minimum requirements. Context includes inputs and generated output. Advanced assumptions estimate one full-length request **or** a typical concurrent workload—not every concurrent request at maximum length.
 
-- `parameter_b`: total parameter count in billions, used for weight memory estimates.
-- `active_parameter_b`: optional active parameter count for MoE models, used for KV/cache and speed estimates.
-- `quantization`: weight precision hint, such as `BF16`, `FP8`, or `AWQ-4BIT`.
-- `context_length`: advertised context window used for recommendation sizing, capped internally for launch safety.
-- `use_cases`: one or more of `general`, `coding`, `reasoning`, `chat`, or `vision`.
-- `quality`: curated 0-100 model quality hint. This is not a live benchmark; the final recommendation `score` also includes VRAM fit, estimated speed, and use-case match.
+The assistant uses active-snapshot weights and conservative runtime/KV/host reserves. Unsupported architectures, active sliding-window/hybrid attention, multimodal models, explicit compute dtype overrides, CPU offload, pipeline/expert parallelism, speculative decoding, and extra arguments remain manual rather than receiving an unreliable fit claim. It never downloads or switches models, changes security settings, or launches containers during calculation. Proposals are estimates, not reservations or speed guarantees; launch and restart recheck current resources, including the full utilization reservation.
+
+There is no model-recommendation catalog or Best fit CLI command. Manual deployment and command import remain available. See [GPU placement & VRAM](https://vulcanite.github.io/vllm-gpu-manager/docs/guides/gpu-and-vram) for sizing assumptions and limitations.
 
 ## Starting A Model
 
@@ -495,7 +491,7 @@ All APIs are under `/api`.
 | `POST` | `/models/restart`                      | Restart a running managed container or start a stopped one by container ID. |
 | `POST` | `/models/remove`                       | Remove a managed stopped container by container ID.                       |
 | `POST` | `/models/downloaded/delete`            | Delete a cached model directory.                                          |
-| `GET`  | `/recommendations`                     | Return ranked models based on detected GPU capabilities.                  |
+| `POST` | `/models/best-fit`                     | Propose deployment settings for a selected cached model without launching it. |
 
 ### Proxy Gateway
 

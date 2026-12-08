@@ -11,10 +11,7 @@ export const getErrorDetail = (error, fallback = 'Request failed') => {
 
 export const getConfig = () => axios.get(`${API_BASE}/config`);
 
-export const getRecommendations = ({ useCase = 'general', fitOnly = false, limit = 50 } = {}) => {
-  const params = new URLSearchParams({ use_case: useCase, fit_only: fitOnly ? 'true' : 'false', limit: String(limit) });
-  return axios.get(`${API_BASE}/recommendations?${params.toString()}`);
-};
+export const getBestFit = (request, signal) => axios.post(`${API_BASE}/models/best-fit`, request, { signal });
 
 export const getAuthStatus = () => axios.get(`${API_BASE}/auth/status`);
 

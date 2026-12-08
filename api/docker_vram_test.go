@@ -67,11 +67,11 @@ func TestCheckModelFitsInVRAM(t *testing.T) {
 			wantErr:   "only has 8.00 GiB currently free",
 		},
 		{
-			name:         "Fits with CPU-offloaded weights",
+			name:         "Fits with CPU-offloaded weights and an available reservation",
 			gpus:         []GPUInfo{{ID: 0, MemoryTotal: 24 * 1024 * 1024 * 1024, MemoryFree: 8 * 1024 * 1024 * 1024}},
 			gpusCount:    1,
 			parallel:     ParallelismTensor,
-			memUtil:      "0.9",
+			memUtil:      "0.33",
 			maxLen:       "4096",
 			kvDType:      "auto",
 			cpuOffloadGB: 4,

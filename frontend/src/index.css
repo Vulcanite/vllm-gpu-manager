@@ -860,131 +860,6 @@ body {
   overflow-wrap: anywhere;
 }
 
-.recommendation-header {
-  align-items: flex-start;
-  gap: 1rem;
-}
-
-.recommendation-card {
-  height: calc(100vh - 6rem);
-  min-height: 520px;
-  display: flex;
-  flex-direction: column;
-}
-
-.recommendation-toolbar {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.75rem;
-  flex-shrink: 0;
-}
-
-.recommendation-controls {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.recommendation-pill-group {
-  justify-content: flex-end;
-}
-
-.recommendation-pill {
-  border-radius: 999px;
-  padding: 0.42rem 0.8rem;
-  text-transform: capitalize;
-}
-
-.recommendation-table-wrap {
-  overflow-x: auto;
-  margin: 0 -0.25rem;
-  padding: 0 0.25rem 0.25rem;
-  flex: 1;
-  min-height: 0;
-}
-
-.recommendation-table {
-  min-width: 1040px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  max-height: 100%;
-}
-
-.recommendation-table-body {
-  overflow-y: auto;
-  min-height: 0;
-}
-
-.recommendation-row {
-  display: grid;
-  grid-template-columns: minmax(280px, 2fr) 92px 72px 92px 70px 78px 78px 92px 96px 82px 112px;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.8rem 0.95rem;
-  background: var(--bg-main);
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-}
-
-.recommendation-row:last-child {
-  border-bottom: none;
-}
-
-.recommendation-row:hover {
-  background: var(--bg-card-hover);
-}
-
-.recommendation-table-head {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--bg-card);
-  color: var(--text-tertiary);
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-}
-
-.recommendation-table-head:hover {
-  background: var(--bg-card);
-}
-
-.recommendation-empty-state {
-  border-bottom: none;
-}
-
-.recommendation-model-cell {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  font-family: var(--font-sans);
-}
-
-.recommendation-model-cell .model-name {
-  overflow-wrap: anywhere;
-}
-
-.recommendation-reason {
-  color: var(--text-tertiary);
-  font-size: 0.75rem;
-  line-height: 1.35;
-}
-
-.recommendation-actions {
-  justify-content: flex-end;
-  flex-shrink: 0;
-}
-
 .proxy-users-header {
   align-items: center;
   gap: 1rem;
@@ -2437,21 +2312,22 @@ select.form-control {
     flex-direction: column;
   }
 
-  .recommendation-header {
-    flex-direction: column;
-    align-items: stretch;
-  }
+}
 
-  .recommendation-toolbar {
-    align-items: stretch;
-  }
-
-  .recommendation-controls {
-    justify-content: flex-start;
-  }
-
-  .recommendation-pill-group {
-    justify-content: flex-start;
-  }
-
+/* The assistant stays inside the deploy dialog and shares its form controls. */
+.best-fit-panel { margin: 0 0 1.25rem; }
+.best-fit-content { margin-top: 0.75rem; padding: 1rem; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-main); }
+.best-fit-content p { margin: 0.5rem 0 0.75rem; }
+.best-fit-result { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+.best-fit-result h3 { font-size: 1rem; margin-bottom: 0.75rem; }
+.best-fit-result ul { padding-left: 1.2rem; margin: 0.75rem 0; }
+.best-fit-result li { margin-bottom: 0.4rem; }
+.best-fit-result details { margin: 0.75rem 0; }
+.best-fit-result summary { cursor: pointer; }
+.best-fit-summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.35rem 0.75rem; margin: 0.75rem 0; font-size: 0.85rem; }
+.best-fit-summary dt { color: var(--text-secondary); }
+.best-fit-summary dd { margin: 0; }
+@media (max-width: 600px) {
+  .best-fit-summary { grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }
+  .best-fit-summary dd { margin-bottom: 0.4rem; }
 }
