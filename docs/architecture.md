@@ -20,7 +20,8 @@ vLLM GPU Manager is one statically linked Go binary. The React dashboard is embe
 ## Core
 
 - **Settings**: an in-memory copy of `settings.json` behind a lock, written to the state directory with a temp file and rename so a crash cannot truncate it.
-- **Memory check**: reads the model's `config.json` and cache size and refuses launches that will not fit. See [GPU placement & VRAM](./guides/gpu-and-vram.md).
+- **Memory check**: reads the model's `config.json` and active-snapshot weights (with a legacy cache-size fallback for manual layouts) and refuses launches that will not fit. See [GPU placement & VRAM](./guides/gpu-and-vram.md).
+- **Best fit**: a read-only policy layer over shared weight/KV calculations, local metadata, one GPU snapshot and one managed-container allocation snapshot. It selects context/placement/utilization conservatively and returns explained proposals, without launching or downloading. Unsupported layouts remain manual.
 - **Container control**: creates, inspects, restarts and removes containers through the Docker Engine API. Launches and restarts hold one process-wide lock while they check and start.
 
 The CLI calls the same core directly, so it works without the dashboard running.

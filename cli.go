@@ -153,30 +153,11 @@ func newModelCommand(opts *cliOptions) *cobra.Command {
 				return cliModelProgress(args, *opts)
 			},
 		},
-		newModelRecommendCommand(opts),
 		newModelStartCommand(opts),
 		newModelStopCommand(opts),
 		newModelRestartCommand(opts),
 		newModelRemoveCommand(opts),
 	)
-	return cmd
-}
-
-func newModelRecommendCommand(opts *cliOptions) *cobra.Command {
-	var useCase string
-	var fitOnly bool
-	var limit int
-	cmd := &cobra.Command{
-		Use:   "recommend",
-		Short: "Recommend models for the detected GPUs",
-		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return cliModelRecommend(*opts, useCase, fitOnly, limit)
-		},
-	}
-	cmd.Flags().StringVar(&useCase, "use-case", "general", "recommendation use case: general, coding, reasoning, chat, vision")
-	cmd.Flags().BoolVar(&fitOnly, "fit-only", false, "hide models that do not fit")
-	cmd.Flags().IntVar(&limit, "limit", 20, "maximum recommendations to print")
 	return cmd
 }
 
@@ -700,37 +681,6 @@ func cliModelProgress(args []string, opts cliOptions) error {
 			fmt.Fprintf(os.Stderr, "download failed:\n%s\n", status.Error)
 		}
 	}
-	return nil
-}
-
-func cliModelRecommend(opts cliOptions, useCase string, fitOnly bool, limit int) error {
-	recommendations, err := api.RecommendModels(api.RecommendationOptions{
-		UseCase: useCase,
-		FitOnly: fitOnly,
-		Limit:   limit,
-	})
-	if err != nil {
-		return err
-	}
-	if opts.JSON {
-		return printJSON(recommendations)
-	}
-	rows := make([][]string, 0, len(recommendations.Models))
-	for _, model := range recommendations.Models {
-		rows = append(rows, []string{
-			model.Name,
-			model.ParameterCount,
-			model.Quantization,
-			model.FitLevel,
-			fmt.Sprintf("%.1f", model.Score),
-			fmt.Sprintf("%.0f", model.ModelQuality),
-			fmt.Sprintf("%d", model.RecommendedGPUs),
-			model.RecommendedGPUIDs,
-			fmt.Sprintf("%.1f GiB", model.RequiredGBPerGPU),
-			model.Reason,
-		})
-	}
-	printMarkdownTable(os.Stdout, []string{"Model", "Params", "Quant", "Fit", "Score", "Quality", "GPUs", "GPU IDs", "Need/GPU", "Reason"}, rows)
 	return nil
 }
 

@@ -2,9 +2,9 @@
 
 Growth work for after v1.1.0. These items are intentionally not in this release: the current binary is a single-host Docker launcher, and each of these expands that job without changing the existing fail-closed launch path.
 
-## Multi-GPU placement
+## Placement refinements
 
-Auto-pick the least-loaded GPU that still fits the model's weights and KV cache. Operators today have to choose `--gpu-ids` by reading `nvidia-smi` themselves; a placement pass that reuses the existing overlap and VRAM preflight would make the default "just start it" path correct on multi-GPU boxes without turning the tool into a cluster scheduler.
+Best fit now proposes GPU placement for a selected downloaded model inside the deployment dialog using homogeneous GPU groups, current availability, and conservative memory checks. Future refinements can add topology-aware placement and broader architecture-specific estimators; it remains a single-host deployment assistant, not a cluster scheduler or curated model catalog.
 
 ## Prometheus `/metrics` endpoint
 

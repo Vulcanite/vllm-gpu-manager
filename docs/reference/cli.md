@@ -86,13 +86,6 @@ Show a download's state (`running`, `succeeded`, `failed` or `stopped`) and byte
 vllm-manager model progress <model-id> [--json]
 ```
 
-### `model recommend`
-Rank models against detected GPU VRAM and compute capabilities:
-
-```bash
-vllm-manager model recommend [--use-case coding|chat|reasoning] [--fit-only] [--limit 20]
-```
-
 ### `model start`
 Deploy an LLM serving container:
 

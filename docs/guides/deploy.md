@@ -10,6 +10,12 @@ import TabItem from '@theme/TabItem';
 
 A model must be [downloaded](./downloads.md) before it can start; the memory check reads its files from the cache.
 
+## Optional Best fit autofill
+
+After selecting a downloaded model in **Deploy Server**, use **Best fit** to propose GPU placement, context, and memory utilization. Pick a purpose or an exact Custom context; use advanced assumptions only when estimating concurrent workloads. **Calculate settings** is read-only, and **Apply settings** changes only the displayed deployment fields. Review the existing command preview before launching.
+
+Context adapts to the model and available GPU memory, so a laptop can receive an 8K/16K suggestion rather than a fixed 256K target. Unsupported metadata/settings receive an explanation instead of an unreliable green fit. Manual deployment and command import remain available. See [GPU placement & VRAM](./gpu-and-vram.md#best-fit-in-the-deployment-dialog) for policy and limitations.
+
 ## Start a model
 
 <Tabs groupId="interface">

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -39,6 +40,7 @@ var dtypeOptions = []string{"auto", "bfloat16", "float16"}
 // reproduce the backend's VRAM preflight preview. Serving these from one
 // place keeps the frontend estimate in sync with CheckModelFitsInVRAM.
 type LaunchDefaultsConfig struct {
+	BestFitProfiles             []BestFitProfile  `json:"best_fit_profiles"`
 	ModelVRAMSafetyMargin       float64           `json:"model_vram_safety_margin"`
 	DefaultGPUMemoryUtilization float64           `json:"default_gpu_memory_utilization"`
 	DefaultMaxModelLen          int               `json:"default_max_model_len"`
@@ -60,6 +62,7 @@ type LaunchDefaultsConfig struct {
 // LaunchDefaults returns the launch tuning constants shared with the frontend.
 func LaunchDefaults() LaunchDefaultsConfig {
 	return LaunchDefaultsConfig{
+		BestFitProfiles:             BestFitProfiles(),
 		ModelVRAMSafetyMargin:       modelVRAMSafetyMargin,
 		DefaultGPUMemoryUtilization: defaultGPUMemoryUtilization,
 		DefaultMaxModelLen:          defaultMaxModelLen,
@@ -229,7 +232,7 @@ func findModelConfigPath(hfCache string, model string) (string, error) {
 func jsonInt(value interface{}) (int, bool) {
 	switch v := value.(type) {
 	case float64:
-		if v <= 0 {
+		if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v >= float64(int(^uint(0)>>1)) {
 			return 0, false
 		}
 		return int(v), true
@@ -365,6 +368,10 @@ func GetModelKVCacheEstimate(hfCache string, model string) (modelKVCacheEstimate
 		return modelKVCacheEstimate{}, err
 	}
 
+	return readModelKVCacheEstimate(data)
+}
+
+func readModelKVCacheEstimate(data []byte) (modelKVCacheEstimate, error) {
 	var root map[string]interface{}
 	if err := json.Unmarshal(data, &root); err != nil {
 		return modelKVCacheEstimate{}, err
@@ -441,7 +448,7 @@ func parseGPUMemoryUtilization(memUtil string) (float64, error) {
 	}
 
 	utilization, err := strconv.ParseFloat(memUtil, 64)
-	if err != nil || utilization <= 0 || utilization > 1.0 {
+	if err != nil || math.IsNaN(utilization) || math.IsInf(utilization, 0) || utilization <= 0 || utilization > 1.0 {
 		return 0, validationError("memory utilization must be a float between 0.01 and 1.0")
 	}
 	return utilization, nil
@@ -618,14 +625,6 @@ func CheckModelFitsInVRAM(model string, hfCache string, selectedGPUs []GPUInfo, 
 		return err
 	}
 
-	modelBytesPerGPU := uint64((float64(modelBytes) / float64(gpus)) * modelVRAMSafetyMargin)
-	offloadBytesPerGPU := uint64(cpuOffloadGB) * bytesPerGiB
-	if offloadBytesPerGPU >= modelBytesPerGPU {
-		modelBytesPerGPU = 0
-	} else {
-		modelBytesPerGPU -= offloadBytesPerGPU
-	}
-
 	estimate, kvErr := GetModelKVCacheEstimate(hfCache, model)
 	kvEstimateOK := kvErr == nil && estimate.isComplete()
 	if kvEstimateOK {
@@ -656,28 +655,30 @@ func CheckModelFitsInVRAM(model string, hfCache string, selectedGPUs []GPUInfo, 
 		)
 	}
 
-	var kvCacheBytesPerGPU uint64
-	var effectiveMaxLen int
-	var kvBytesPerTokenPerGPU uint64
-	if kvEstimateOK {
-		effectiveMaxLen = requestedMaxLen
-		if effectiveMaxLen == 0 {
-			effectiveMaxLen = estimate.DefaultMaxModelLen
-		}
-		if effectiveMaxLen > 0 {
-			kvBytesPerTokenPerGPU, err = estimate.bytesPerTokenPerGPU(gpus)
-			if err != nil {
-				return err
-			}
-			var ok bool
-			kvCacheBytesPerGPU, ok = checkedMulUint64(kvBytesPerTokenPerGPU, uint64(effectiveMaxLen))
-			if !ok {
-				return validationError("KV cache size estimate overflows uint64 for max_model_len=%d; reduce max_model_len, increase tensor_parallel_size, or use a smaller model", effectiveMaxLen)
-			}
-		}
-	} else if kvErr != nil {
-		log.Printf("[VRAM] KV cache estimate unavailable for %s: %v", model, kvErr)
+	effectiveMaxLen := requestedMaxLen
+	if effectiveMaxLen == 0 {
+		effectiveMaxLen = estimate.DefaultMaxModelLen
 	}
+	if !kvEstimateOK {
+		if kvErr != nil {
+			log.Printf("[VRAM] KV cache estimate unavailable for %s: %v", model, kvErr)
+		}
+		estimate = modelKVCacheEstimate{}
+	}
+	// Prefer actual loadable active-snapshot weights. Preserve manual deployments
+	// with legacy/nonstandard layouts by retaining their previous cache-size check.
+	if p, e := activeSizingConfig(hfCache, model); e == nil {
+		if weights, e := activeWeightBytes(p); e == nil {
+			modelBytes = weights
+		}
+	}
+	requirement, err := modelMemoryRequirement(modelBytes, estimate, gpus, effectiveMaxLen, cpuOffloadGB)
+	if err != nil {
+		return err
+	}
+	modelBytesPerGPU := requirement.WeightsBytes
+	kvCacheBytesPerGPU := requirement.KVBytes
+	kvBytesPerTokenPerGPU := requirement.KVBytesPerToken
 
 	for _, gpu := range selectedGPUs {
 		// The budget is total×util, not MemoryFree.
@@ -731,6 +732,12 @@ func CheckModelFitsInVRAM(model string, hfCache string, selectedGPUs []GPUInfo, 
 				FormatBytes(utilizationBudget),
 				gpu.ID,
 			)
+		}
+
+		// vLLM checks its full requested reservation at startup, not only the
+		// weights/KV estimate. Recheck this even after a Best fit proposal.
+		if utilizationBudget > gpu.MemoryFree {
+			return validationError("requested utilization reserves ~%s on GPU %d, but only %s is currently free — lower mem_util or free GPU memory", FormatBytes(utilizationBudget), gpu.ID, FormatBytes(gpu.MemoryFree))
 		}
 
 		// Ensure a minimum viable KV cache remains after weights.

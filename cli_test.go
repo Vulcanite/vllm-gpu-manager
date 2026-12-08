@@ -113,3 +113,15 @@ func TestCLISettingsGetField(t *testing.T) {
 		t.Fatal("unknown field should fail")
 	}
 }
+
+func TestCatalogCLIIsRemoved(t *testing.T) {
+	var out, errOut bytes.Buffer
+	cmd := newCLICommand(&out, &errOut)
+	cmd.SetArgs([]string{"model", "--help"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "recommend") || strings.Contains(out.String(), "best-fit") {
+		t.Fatalf("unexpected model discovery/parity command: %s", out.String())
+	}
+}

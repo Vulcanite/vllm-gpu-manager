@@ -96,6 +96,7 @@ const FieldLabel = ({ children, help, htmlFor }) => {
 };
 
 export const DeployServerCard = ({
+  bestFitPanel,
   downloadedModels,
   embedded = false,
   gpuList,
@@ -300,6 +301,8 @@ export const DeployServerCard = ({
             ))}
           </select>
         </div>
+
+        {bestFitPanel}
 
         <div className="form-group">
           <FieldLabel htmlFor="startServedModelName" help={FIELD_HELP.servedModelName}>Served Model Name</FieldLabel>

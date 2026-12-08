@@ -385,32 +385,7 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 		writeJSON(w, events)
 	}))
 
-	mux.HandleFunc("/api/recommendations", apiHandler(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		limit := 50
-		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-			parsed, err := strconv.Atoi(raw)
-			if err != nil || parsed < 1 {
-				writeJSONError(w, http.StatusBadRequest, "limit must be a positive integer")
-				return
-			}
-			limit = parsed
-		}
-		fitOnly := strings.EqualFold(r.URL.Query().Get("fit_only"), "true") || r.URL.Query().Get("fit_only") == "1"
-		recommendations, err := api.RecommendModels(api.RecommendationOptions{
-			UseCase: r.URL.Query().Get("use_case"),
-			FitOnly: fitOnly,
-			Limit:   limit,
-		})
-		if err != nil {
-			writeAPIError(w, err)
-			return
-		}
-		writeJSON(w, recommendations)
-	}))
+	mux.HandleFunc("/api/models/best-fit", apiHandler(bestFitHandler))
 
 	mux.HandleFunc("/api/gpus", apiHandler(func(w http.ResponseWriter, r *http.Request) {
 		gpus, err := api.GetGPUInfo()

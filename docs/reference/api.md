@@ -77,6 +77,48 @@ List managed vLLM serving containers and their health status.
 ### `GET /api/models/downloaded`
 List cached models and their on-disk sizes.
 
+### `POST /api/models/best-fit`
+Calculate a read-only deployment proposal for one downloaded model. Uses the same dashboard authentication and origin checks as other APIs. The body is limited to 16 KiB; unknown fields and trailing JSON are rejected.
+
+```json
+{
+  "model": "Qwen/Qwen2.5-Coder-7B-Instruct",
+  "purpose": "coding",
+  "target_context": 0,
+  "gpu_mode": "automatic",
+  "gpu_ids": [],
+  "concurrent_requests": 1,
+  "typical_tokens": 0,
+  "constraints": {
+    "dtype": "auto",
+    "kv_cache_dtype": "auto",
+    "parallelism_mode": "tensor",
+    "cpu_offload_gb": "0",
+    "max_num_seqs": 256,
+    "has_extra_args": false,
+    "speculative": false,
+    "expert_parallel": false,
+    "language_model_only": false
+  }
+}
+```
+
+Purposes: `conversation`, `coding`, `documents`, `custom`. Custom requires an exact `target_context` from 1 to 16,777,216; other purposes use `0` and their backend policy ceiling. `gpu_mode: "selected"` requires 1–64 distinct GPU IDs; automatic requires an empty list. Concurrency is 1–256; more than one request requires positive `typical_tokens` including generated output.
+
+A successful HTTP response contains:
+
+- `status`: `recommended`, `limited_context`, `requested_target_not_met`, `cannot_fit`, or `cannot_estimate`.
+- `proposal`: an allowlisted patch (`gpus`, `gpu_ids` array, `parallelism_mode`, `mem_util` string, `max_len` integer), or `null` when no safe proposal exists. The start API continues to use its existing string fields; this is not a start request.
+- `targets`: preferred/proposed/model context limits and separate context/workload outcomes.
+- `assumptions`: policy version, expected concurrency, typical tokens, evaluated live tokens, and interpretation.
+- `resources`: per-GPU budget, weights, KV pool, runtime reserve, spare budget, and outside-vLLM host reserve in bytes.
+- `reasons`, `warnings`, `confidence`, `calculated_at`, and `input_fingerprint`.
+
+No-fit and unsupported metadata are ordinary structured results, not server errors. Bad inputs return 400; failed GPU/Docker snapshots return operational errors. The fingerprint is not a reservation or authorization token. This endpoint never starts/stops containers or downloads models. Deployment always revalidates resources.
+
+### `GET /api/config`
+Returns launch defaults and the `best_fit_profiles` policy list (`purpose`, `label`, `preferred_context`) consumed by the deployment dialog. Purpose ceilings are not model requirements.
+
 ### `POST /api/models/start`
 Start a new serving container with VRAM preflight checks.
 

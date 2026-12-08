@@ -6,7 +6,6 @@ import { Layout } from './components/Layout.jsx';
 import { Dashboard } from './pages/Dashboard.jsx';
 import { LaunchModel } from './pages/LaunchModel.jsx';
 import { LoginPage } from './pages/LoginPage.jsx';
-import { RecommendedModels } from './pages/RecommendedModels.jsx';
 import { SettingsPage } from './pages/SettingsPage.jsx';
 import { TrafficRouting } from './pages/TrafficRouting.jsx';
 import { ContainerLogs } from './pages/ContainerLogs.jsx';
@@ -269,7 +268,6 @@ const App = () => {
             path="/launch"
             element={<LaunchModel gpus={gpus} gpuError={gpuError} downloadedModels={downloadedModels} activeModels={activeModels} launchConfig={launchConfig} fetchData={fetchData} notify={notify} vllmAPIKeySet={vllmAPIKeySet} proxyEnabled={proxyEnabled} />}
           />
-          <Route path="/recommendations" element={<RecommendedModels downloadedModels={downloadedModels} />} />
           {proxyEnabled && <Route path="/routing" element={<TrafficRouting notify={notify} />} />}
           <Route path="/settings" element={<SettingsPage fetchData={fetchData} notify={notify} proxyEnabled={proxyEnabled} />} />
           <Route path="/logs" element={<ContainerLogs containerId={new URLSearchParams(window.location.search).get('container_id') || ''} activeModels={activeModels} />} />

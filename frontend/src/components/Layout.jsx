@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Activity, LogOut, Moon, Play, Settings, Sparkles, Sun, X, Network, FileText, ShieldCheck } from 'lucide-react';
+import { Activity, LogOut, Moon, Play, Settings, Sun, X, Network, FileText, ShieldCheck } from 'lucide-react';
 
 const NavItem = ({ to, icon, label }) => {
   const location = useLocation();
@@ -34,7 +34,6 @@ export const Layout = ({ authRequired = false, children, notice, systemError, on
           </div>
           <nav className="nav-menu">
             <NavItem to="/" icon={<Activity size={20} />} label="Dashboard" />
-            <NavItem to="/recommendations" icon={<Sparkles size={20} />} label="Recommended" />
             <NavItem to="/launch" icon={<Play size={20} />} label="Models" />
             {proxyEnabled && <NavItem to="/routing" icon={<Network size={20} />} label="Proxy Gateway" />}
             <NavItem to="/logs" icon={<FileText size={20} />} label="Logs" />

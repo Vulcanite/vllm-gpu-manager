@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { ClipboardPaste, ExternalLink, X } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
+import { BestFitPanel } from '../components/launch/BestFitPanel.jsx';
+import { applyBestFitProposal, bestFitConstraints, bestFitInputKey } from '../lib/bestFit.js';
+
 import { ActiveContainersCard } from '../components/launch/ActiveContainersCard.jsx';
 import { CachedModelsCard } from '../components/launch/CachedModelsCard.jsx';
 import { DeployServerCard } from '../components/launch/DeployServerCard.jsx';
@@ -563,6 +566,7 @@ export const LaunchModel = ({ gpus, gpuError = '', downloadedModels, activeModel
       const gpuCount = Number(searchParams.get('gpus')) || 1;
       const gpuIds = (searchParams.get('gpu_ids') || '')
         .split(',')
+        .filter((value) => value.trim() !== '')
         .map((value) => Number(value.trim()))
         .filter((value) => Number.isInteger(value));
       const requestedParallelism = searchParams.get('parallelism_mode') || searchParams.get('parallelism') || 'tensor';
@@ -1177,6 +1181,22 @@ export const LaunchModel = ({ gpus, gpuError = '', downloadedModels, activeModel
             </div>
           )}
           <DeployServerCard
+            bestFitPanel={(
+              <BestFitPanel
+                key={bestFitInputKey(deployConfig)}
+                model={startModelName}
+                constraints={bestFitConstraints(deployConfig)}
+                selectedGpuIds={usesAllGpus ? availableGpuIds : selectedGpuIds}
+                pinned={startGpuIds.length > 0}
+                profiles={launchConfig?.best_fit_profiles || []}
+                disabled={launching || noGpuDetected}
+                onApply={(proposal) => {
+                  const next = applyBestFitProposal(deployConfig, proposal);
+                  setDeployConfig(next);
+                  notify('Best fit settings applied. Review the configuration before deploying.');
+                }}
+              />
+            )}
             downloadedModels={downloadedModels}
             embedded
             gpuList={gpuList}
