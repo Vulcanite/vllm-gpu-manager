@@ -11,6 +11,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [1.2.0] - 2026-12-08
+
+### Added
+- The Deploy Server dialog offers Best fit deployment proposals for GPU placement, context, and memory utilization based on a selected downloaded model and current GPU availability. Calculating is read-only; applying a proposal fills deployment settings. A read-only `POST /api/models/best-fit` API endpoint is also available.
+
+### Changed
+- Replaced static model recommendations with dynamic Best fit deployment; removed the embedded recommendation catalog and `model recommend` CLI command. Manual deployment remains available.
+
+---
+
 ## [1.1.2] - 2026-11-25
 
 ### Fixed
