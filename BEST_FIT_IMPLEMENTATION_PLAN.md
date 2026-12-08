@@ -1,6 +1,6 @@
 # Best fit deployment — implementation plan and tracker
 
-Status: **IMPLEMENTED — automated gates pass; real-GPU and manual visual acceptance pending**
+Status: **IMPLEMENTED — automated gates and one-model single-GPU smoke test pass; broader hardware and manual visual acceptance pending**
 Branch: `feature/dynamic-best-fit`
 Created: 2026-12-08
 Scope: replace the static model catalog with an optional, hardware-aware Best fit assistant in the existing deployment dialog.
@@ -139,7 +139,7 @@ No-feasible-fit/uncertain metadata are normal structured outcomes with no applic
 | E2 | Wire UI; remove shared catalog references | C2, D1, E1 | coordinator | DONE |
 | E3 | Update documentation and roadmap | E2 | coordinator | DONE |
 | V1 | Automated regression, build, and review gates | A3, B3, C3, E3 | coordinator | DONE |
-| V2 | Real-GPU acceptance and estimate calibration | V1 | coordinator | BLOCKED |
+| V2 | Real-GPU acceptance and estimate calibration | V1 | coordinator | IN_PROGRESS |
 | V3 | Manual mobile/visual and screen-reader acceptance | V1 | unassigned | TODO |
 
 ### P0 — baseline and contract gate
@@ -209,14 +209,14 @@ Record commands and outcomes in the evidence log; baseline failures require attr
 
 ### Real-GPU gate (requires explicit permission before creating containers)
 
-- [ ] Record GPU model/VRAM, driver, vLLM image, model revision, and relevant settings for reproducibility.
-- [ ] Test a small-memory host (ideally the user's 8 GB GPU): ordinary model fits at a lower tier, next tier fails as explained, oversized weights receive no proposal.
-- [ ] Test supported multi-GPU placement if hardware is available; otherwise label it not hardware-validated.
-- [ ] Compare estimates with startup-reported KV capacity and observed memory; calibrate reserves conservatively without overfitting one model.
-- [ ] Check a busy/shared GPU and a resource change after calculation; launch either passes current checks or rejects clearly.
-- [ ] Verify actual model readiness after an accepted launch; clean up only containers created for these tests.
+- [x] Record GPU model/VRAM, driver, vLLM image, model revision, and relevant settings: see `BEST_FIT_HARDWARE_VALIDATION.md`.
+- [ ] Complete small-memory boundary coverage with real larger models. The cached Qwen 0.5B model starts and serves at 32K / 0.38 on the 8 GB GPU; above-model-limit fallback is verified. Larger-weight/VRAM boundary cases remain synthetic-only.
+- [x] Multi-GPU hardware is not available; placement remains synthetic-tested, not hardware-validated.
+- [x] Compare one-model estimates with startup KV capacity: 1 GiB minimum KV pool estimated; 1.15 GiB / 100,496 tokens reported by vLLM. Runtime constants unchanged; broader calibration is not claimed.
+- [x] Check a running server's managed GPU allocation: stale 0.87 proposal is rejected after starting the 0.38 test server, and recalculation returns `cannot_fit`.
+- [x] Verify `/v1/models` readiness and successful chat completion, remove only test containers, stop the isolated dashboard, and confirm memory is released.
 
-Automated work may be complete while V2 is blocked. Do not call the feature hardware-validated or fully production-accepted until the applicable real-GPU checks have evidence. Lack of GPU access is a reported release limitation, not a passing test.
+V2 is partially complete on the available single GPU; broader boundary/architecture coverage remains pending. Do not call the feature hardware-validated or fully production-accepted until the applicable real-GPU checks have evidence. Lack of GPU access is a reported release limitation, not a passing test.
 
 ### V3 — manual visual/accessibility gate
 
@@ -239,9 +239,8 @@ These interactive checks were not performed in this session. Automated keyboard/
 | E3 | coordinator | `npm run docs:build` | README, deployment/VRAM/architecture/API/CLI docs and roadmap updated; docs build passes |
 | V1 | coordinator | `go test ./...`; `go test -race ./...`; `go vet ./...`; frontend test/lint/build; docs build; `git diff --check` | All pass. Production Go binary built at `/tmp/vllm-manager-best-fit`; output artifacts remain untracked/ignored |
 | V1 dependency review | coordinator | Compared `npm audit --json` against original frontend lockfile in isolated temporary directory | 16 advisories in both original and updated trees (4 moderate, 11 high, 1 critical); pre-existing dependency debt, not fixed by unrelated upgrades in this feature |
-| V2 | coordinator | Read-only `nvidia-smi` and Docker availability checks | RTX 4060 Laptop GPU detected (8188 MiB total / 7956 MiB free at check); Docker unavailable in WSL distro. No model-serving containers created; calibration/readiness not tested |
+| V2 | coordinator | Actual offline launch using Best fit, startup KV logs, inference, allocation/rejection API checks, and cleanup | Qwen 0.5B served at 32K / 0.38 on RTX 4060; vLLM reports 100,496 KV tokens. Busy allocation handling fixed and regression-tested. See `BEST_FIT_HARDWARE_VALIDATION.md`; broader hardware coverage pending |
 | V3 | unassigned | Not performed | Manual visual/mobile and real screen-reader checks pending; automated semantics/keyboard coverage is not a substitute |
-
 | PR18 review fixes | coordinator | Regression tests reproduced all three findings before fixes; Go tests/race/vet, all 29 frontend tests, lint, frontend/docs builds passed afterward | RoPE metadata no longer blocks sizing; configured model maximum is a candidate; CPU offload uses launch normalization in the backend and is trimmed in the frontend |
 
 Append one entry per completed task or blocked verification. Include concise command output summaries, not only "tests pass".
@@ -257,18 +256,19 @@ Append one entry per completed task or blocked verification. Include concise com
 | 2026-12-08 | Runtime reserve and API types | Frozen policy above; exact types implemented in `api/best_fit.go` | P0 complete |
 | 2026-12-08 | Execution | Implemented sequentially on feature branch; no subagents dispatched | Automated work complete |
 | 2026-12-08 | Launch safety | Added full reservation vs free-memory recheck; adjusted old offload fixture to a physically available utilization | Intentional safety correction, regression-tested |
-| 2026-12-08 | Real GPU | NVIDIA telemetry available, but Docker is unavailable in WSL | V2 BLOCKED, no calibration claims |
+| 2026-12-08 | Real GPU | Docker enabled; isolated Qwen 0.5B launch and inference passed on RTX 4060 after fixing server/download classification | V2 single-model smoke test complete; broader calibration pending |
 | 2026-12-08 | Visual acceptance | Manual mobile/real screen-reader review not performed | V3 TODO |
 | 2026-12-08 | Dependency debt | Original and new lockfiles report the same 16 advisories | Existing vulnerabilities remain disclosed |
-
 | 2026-12-08 | PR18 review | Removed blanket RoPE exclusion without extending configured context; added native context candidates and shared offload normalization | Three review findings fixed and regression-tested |
+
+| 2026-12-08 | Live-test bug | Running server model labels incorrectly triggered download blocking; reuse filtered download helper | Fixed with six regression cases and successful real-GPU rerun |
 
 ## 9. Definition of done
 
 - [ ] All implementation tasks completed with evidence; blockers resolved or explicitly documented as release limitations.
 - [x] Catalog removed across supported product surfaces with no compatibility additions.
 - [x] Best fit works through the actual deployment dialog and shared backend evaluator (automated integration tests).
-- [x] Small-memory fixture tests receive conservative proposals when feasible; unsupported cases return no applicable proposal. Real hardware acceptance remains V2.
+- [x] Small-memory fixture tests receive conservative proposals when feasible; unsupported cases return no applicable proposal. One-model single-GPU smoke test also passes; broader hardware acceptance remains V2.
 - [x] No proposal bypasses launch safeguards or overwrites unrelated configuration; reservation checks were strengthened.
 - [x] Automated gates pass; real-GPU and visual acceptance status is explicit. Existing npm advisories recorded above.
 - [x] Tracker updated with final files, tests, decisions, and remaining limitations for handoff.

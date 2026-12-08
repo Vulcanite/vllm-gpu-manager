@@ -464,3 +464,48 @@ func TestBestFitNormalizesCPUOffloadLikeLaunch(t *testing.T) {
 		}
 	}
 }
+
+func TestBestFitDistinguishesServersFromDownloads(t *testing.T) {
+	cache := t.TempDir()
+	config := strings.TrimSuffix(tinyVRAMConfig(32768), "}") + `,"model_type":"qwen2"}`
+	writeVRAMTestModel(t, cache, "test/model", config, 32)
+	p, err := activeSizingConfig(cache, "test/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(p), "model.safetensors"), make([]byte, 100), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldGPU, oldSnapshot := getGPUInfo, snapshotManagedContainersFn
+	t.Cleanup(func() { getGPUInfo = oldGPU; snapshotManagedContainersFn = oldSnapshot })
+	getGPUInfo = func() ([]GPUInfo, error) { return []GPUInfo{testGPU(0, 8)}, nil }
+	for _, tt := range []struct {
+		name, containerName, kind, state, model string
+		blocked                                 bool
+	}{
+		{"running server", "vllm-model-9000", containerKindServer, "running", "test/model", false},
+		{"restarting server", "vllm-model-9000", containerKindServer, "restarting", "test/model", false},
+		{"running download", "vllm-download-model", containerKindDownload, "running", "test/model", true},
+		{"created download", "vllm-download-model", containerKindDownload, "created", "test/model", true},
+		{"completed download", "vllm-download-model", containerKindDownload, "exited", "test/model", false},
+		{"different model downloading", "vllm-download-other", containerKindDownload, "running", "test/other", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			labels := map[string]string{managedContainerLabel: "true", containerKindLabel: tt.kind, containerModelLabel: tt.model, containerLaunchSpecVersionLabel: LaunchSpecVersion, containerLaunchSpecLabel: `{"model":"test/model","gpus":1,"gpu_ids":"0","mem_util":"0.5"}`}
+			snapshotManagedContainersFn = func() ([]managedVLLMContainer, error) {
+				return []managedVLLMContainer{{name: tt.containerName, state: tt.state, labels: labels}}, nil
+			}
+			got, err := CalculateBestFit(cache, testFitRequest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.blocked {
+				if got.Status != "cannot_estimate" || got.Proposal != nil || !strings.Contains(strings.Join(got.Reasons, " "), "still downloading") {
+					t.Fatalf("expected download block: %+v", got)
+				}
+			} else if got.Proposal == nil {
+				t.Fatalf("server/finished/unrelated download must not block sizing: %+v", got)
+			}
+		})
+	}
+}

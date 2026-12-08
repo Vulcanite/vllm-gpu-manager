@@ -200,11 +200,12 @@ func CalculateBestFit(hfCache string, req BestFitRequest) (BestFitResponse, erro
 	if err != nil {
 		return BestFitResponse{}, fmt.Errorf("Best fit allocation snapshot failed: %w", err)
 	}
-	for _, c := range containers {
-		if isDownloadRunning(c) && strings.EqualFold(downloadContainerModelName(c), req.Model) {
-			result.Reasons = []string{"The selected model is still downloading; wait for it to finish."}
-			return result, nil
-		}
+	// Server and download containers both carry a model label. Use the cache
+	// helper's filtered download list rather than treating every running server
+	// for this model as an in-progress download.
+	if downloadContainerForModel(containers, req.Model) != "" {
+		result.Reasons = []string{"The selected model is still downloading; wait for it to finish."}
+		return result, nil
 	}
 	return planBestFit(req, m, gpus, activeModelsFromContainers(containers)), nil
 }
