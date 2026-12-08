@@ -37,3 +37,10 @@ describe('Best fit input identity and assumptions', () => {
     expect(validateBestFitWorkload({ purpose: 'custom', target: 12345, concurrent: 4, typical: 2048 })).toBe('');
   });
 });
+
+
+describe('Best fit CPU offload normalization', () => {
+  it.each([['4 ', '4'], [' 4', '4'], ['\t4\n', '4'], [' 0 ', '0'], ['  ', '0'], ['', '0']])('trims %j to %j before sending constraints', (raw, expected) => {
+    expect(bestFitConstraints({ cpuOffloadGB: raw }).cpu_offload_gb).toBe(expected);
+  });
+});

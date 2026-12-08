@@ -226,14 +226,14 @@ func loadSizingModel(hfCache, model string) (sizingModel, error) {
 			}
 		}
 	}
-	for _, key := range []string{"kv_lora_rank", "mamba_d_state", "ssm_cfg", "attention_chunk_size", "hybrid_layer_pattern", "rope_parameters"} {
+	for _, key := range []string{"kv_lora_rank", "mamba_d_state", "ssm_cfg", "attention_chunk_size", "hybrid_layer_pattern"} {
 		if v, ok := root[key]; ok && v != nil && v != float64(0) && v != "" {
 			return m, fmt.Errorf("%s attention metadata requires architecture-specific sizing; use manual deployment", key)
 		}
 	}
-	if rope, ok := root["rope_scaling"]; ok && rope != nil {
-		return m, fmt.Errorf("RoPE scaling is not supported by automatic sizing; use manual deployment")
-	}
+	// rope_scaling and newer Transformers' rope_parameters describe positional
+	// encoding, not KV-cache geometry. Their presence must not disable sizing.
+	// Keep the configured maximum context; do not multiply it by a RoPE factor.
 	if _, ok := root["adapter_config"]; ok {
 		return m, fmt.Errorf("adapter memory is not supported by automatic sizing")
 	}

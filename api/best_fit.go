@@ -143,12 +143,13 @@ func (r *BestFitRequest) validate() error {
 	if r.Constraints.ParallelismMode != "" && r.Constraints.ParallelismMode != "tensor" && r.Constraints.ParallelismMode != "pipeline" {
 		return validationError("invalid parallelism constraint")
 	}
-	if r.Constraints.CPUOffloadGB != "" {
-		n, e := strconv.Atoi(r.Constraints.CPUOffloadGB)
-		if e != nil || n < 0 || n > 1048576 {
-			return validationError("invalid CPU offload constraint")
-		}
+	// Match launch normalization, including whitespace and empty/zero values.
+	cpuOffloadGB, err := normalizeCPUOffloadGB(r.Constraints.CPUOffloadGB)
+	if err != nil || cpuOffloadGB > 1048576 {
+		return validationError("invalid CPU offload constraint")
 	}
+	r.Constraints.CPUOffloadGB = strconv.Itoa(cpuOffloadGB)
+
 	sort.Ints(r.GPUIDs)
 	return nil
 }
@@ -383,6 +384,11 @@ func planBestFit(req BestFitRequest, m sizingModel, gpus []GPUInfo, active []Act
 		return result
 	}
 	tiers := []int{2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144}
+	// The native model limit can sit between practical tiers (e.g. 40,960).
+	// Consider it without exceeding the purpose ceiling or automatic 2K floor.
+	if limit := m.KV.DefaultMaxModelLen; limit >= tiers[0] && limit <= target {
+		tiers = append(tiers, limit)
+	}
 	if req.Purpose == "custom" {
 		tiers = append(tiers, target)
 	}

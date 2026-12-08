@@ -62,7 +62,7 @@ B may develop deterministic policy tests in parallel with A, but cannot finalize
 - Runtime reserve: max(1 GiB, 5% total); host reserve: max(256 MiB, 3% total); KV allocator slack: 10%, 16-token rounding, and at least 1 GiB pool.
 - Automatic utilization: 0.05–0.90 in increments of 0.01. The entire reservation must fit current free memory minus host headroom, and managed committed fractions must permit it.
 - Search: at most 64 visible GPUs, homogeneous-group prefixes rather than an exponential subset search. Maximize practical context up to the purpose ceiling, then prefer fewer GPUs, lower utilization, stable placement ordering. This is explicitly bounded, not a global-optimum claim.
-- Strict supported architecture families: standard dense llama/qwen2/qwen3/mistral/gpt_neox/opt/bloom; active sliding windows, hybrid/MLA, scaled RoPE, unknown quantization/runtime layouts remain manual. Explicitly disabled sliding windows are allowed.
+- Strict supported architecture families: standard dense llama/qwen2/qwen3/mistral/gpt_neox/opt/bloom; active sliding windows, hybrid/MLA, unknown quantization/runtime layouts remain manual. Explicitly disabled sliding windows are allowed.
 - Supported weight layouts: active-snapshot safetensors or PyTorch model files/complete shards/indexes. Manual launches retain the existing cache-size fallback for nonstandard layouts.
 - Compute dtype overrides, extra args, offload, speculative decoding, pipeline/expert and multimodal overrides remain manual. FP8 choices are never automatic and must pass every-device compatibility checks.
 - Production test approach: Vitest/React Testing Library/jsdom dev dependencies; no new runtime dependencies.
@@ -71,7 +71,7 @@ B may develop deterministic policy tests in parallel with A, but cannot finalize
 
 - Purposes: `conversation`, `coding`, `documents`, `custom`.
 - Initial soft context ceilings: conversation 32,768; coding 65,536; documents 131,072 tokens. These are tunable policy, not model capability claims or minimums.
-- Practical tiers: 2,048; 4,096; 8,192; 16,384; 32,768; 65,536; 131,072; 262,144. Exact Custom requests are evaluated even when not on this ladder.
+- Practical tiers: 2,048; 4,096; 8,192; 16,384; 32,768; 65,536; 131,072; 262,144. The model's configured maximum is also evaluated when at least 2,048 and within the purpose ceiling. Exact Custom requests are evaluated even when not on this ladder.
 - Custom requires a positive integer target; do not silently clamp its requested value. Report model or memory limits explicitly.
 - Default assumption: one full-length request. Advanced usage accepts expected concurrent requests and typical **total live tokens per request**, including output; validate these together.
 - GPU mode: automatic placement or an explicitly constrained GPU set. Preserve deliberate pinning by default. Evaluate actual IDs, not assumed contiguous indices.
@@ -96,7 +96,7 @@ B may develop deterministic policy tests in parallel with A, but cannot finalize
 - Use active-snapshot loadable weights, not the entire cache directory; handle symlinks, alternate formats, incomplete downloads, duplicate revisions, and missing files deliberately.
 - Reserve runtime/activation/graph/headroom bytes separately from weight margin. Specify and test the reserve policy in P0; do not present uncalibrated constants as universal guarantees.
 - Standard attention KV estimates must not be blindly applied to MLA, hybrid/recurrent/sliding-window architectures, or pipeline placements. Support explicitly or label unassessable.
-- Resolve effective context conservatively using supported model metadata, including relevant RoPE behavior; unsupported combinations remain uncertain. Never automatically extend context beyond validated limits.
+- Use the configured maximum context conservatively. RoPE metadata does not change KV geometry or cause rejection, and scaling factors are not applied again. Never automatically extend context beyond the configured limit.
 - For advanced concurrency, estimate token demand at least as `max(full_context, concurrent_requests × typical_total_tokens)` with allocator overhead. This models one maximum-length request OR the stated typical concurrent workload; it does not promise simultaneous full-length requests or a full-length request plus all typical requests.
 - Report context and workload feasibility separately. `max_num_seqs` is only a scheduler limit, not proof of memory capacity or throughput.
 - Multimodal inputs, speculative models, explicit dtype overrides, expert/pipeline options, and extra args must be considered or explicitly rejected for automatic sizing. Never erase them to make an estimate succeed.
@@ -201,7 +201,7 @@ Record commands and outcomes in the evidence log; baseline failures require attr
 - [x] `go vet ./...`
 - [x] `npm --prefix frontend run lint`
 - [x] `npm --prefix frontend run build`
-- [x] Frontend tests: Vitest + React Testing Library/user-event + jsdom; `npm --prefix frontend test` passes 23 tests covering helpers, panel interaction, and the real deployment dialog.
+- [x] Frontend tests: Vitest + React Testing Library/user-event + jsdom; `npm --prefix frontend test` passes 29 tests covering helpers, panel interaction, and the real deployment dialog.
 - [x] `npm run docs:build` after documentation changes.
 - [x] Production binary equivalent: frontend build, `go test ./...`, then `CGO_ENABLED=0 go build -trimpath -o /tmp/vllm-manager-best-fit .` passes. Generated outputs are ignored, not added to the change.
 - [x] Source-only search confirms retirement references are gone; ignore historical graph/build outputs and unrelated uses of the word "recommend".
@@ -233,7 +233,7 @@ These interactive checks were not performed in this session. Automated keyboard/
 | Plan/P0 | coordinator | Baseline `go test ./...`, frontend lint/build passed before edits | Contract/reserve/placement/test policies frozen above; no parallel-agent tool available |
 | A1–A3 | coordinator | `go test ./api` and full suite | Active revision/symlink/format/shard tests; missing/empty/escaping weights; KV/weight overflow; dense/inactive-window metadata; unsupported layouts; existing VRAM regressions pass |
 | B1–B3 | coordinator | Planner unit tests and host-snapshot tests | Synthetic 8 GiB/4 GiB-weight model gets 8K; smaller weights/KV geometry get larger context; exact targets, two-GPU tiers, pinned IDs, paused allocations, physical reservation, FP8/BF16 capability, concurrent demand and bounded/deterministic search pass |
-| C1–C3 | coordinator | `npm --prefix frontend test` | 23 tests pass: allowlisted Apply, retries, stale response/abort, keyboard controls, concurrency validation, actual deployment dialog and command review; Enter in assistant inputs cannot submit deployment |
+| C1–C3 | coordinator | `npm --prefix frontend test` | 29 tests pass: allowlisted Apply, retries, stale response/abort, keyboard controls, concurrency validation, actual deployment dialog and command review; Enter in assistant inputs cannot submit deployment |
 | D1/E2 | coordinator | Source-only retirement search and compiled `model --help` | Catalog/page/API/nav/route/helper/CLI removed; no new CLI command or migration; manual paths retained |
 | E1 | coordinator | HTTP method/body/unknown fields/trailing data/auth/error tests | New endpoint is authenticated/read-only; malformed requests 400, operational integration failures 500, no-fit structured responses preserved |
 | E3 | coordinator | `npm run docs:build` | README, deployment/VRAM/architecture/API/CLI docs and roadmap updated; docs build passes |
@@ -241,6 +241,8 @@ These interactive checks were not performed in this session. Automated keyboard/
 | V1 dependency review | coordinator | Compared `npm audit --json` against original frontend lockfile in isolated temporary directory | 16 advisories in both original and updated trees (4 moderate, 11 high, 1 critical); pre-existing dependency debt, not fixed by unrelated upgrades in this feature |
 | V2 | coordinator | Read-only `nvidia-smi` and Docker availability checks | RTX 4060 Laptop GPU detected (8188 MiB total / 7956 MiB free at check); Docker unavailable in WSL distro. No model-serving containers created; calibration/readiness not tested |
 | V3 | unassigned | Not performed | Manual visual/mobile and real screen-reader checks pending; automated semantics/keyboard coverage is not a substitute |
+
+| PR18 review fixes | coordinator | Regression tests reproduced all three findings before fixes; Go tests/race/vet, all 29 frontend tests, lint, frontend/docs builds passed afterward | RoPE metadata no longer blocks sizing; configured model maximum is a candidate; CPU offload uses launch normalization in the backend and is trimmed in the frontend |
 
 Append one entry per completed task or blocked verification. Include concise command output summaries, not only "tests pass".
 
@@ -258,6 +260,8 @@ Append one entry per completed task or blocked verification. Include concise com
 | 2026-12-08 | Real GPU | NVIDIA telemetry available, but Docker is unavailable in WSL | V2 BLOCKED, no calibration claims |
 | 2026-12-08 | Visual acceptance | Manual mobile/real screen-reader review not performed | V3 TODO |
 | 2026-12-08 | Dependency debt | Original and new lockfiles report the same 16 advisories | Existing vulnerabilities remain disclosed |
+
+| 2026-12-08 | PR18 review | Removed blanket RoPE exclusion without extending configured context; added native context candidates and shared offload normalization | Three review findings fixed and regression-tested |
 
 ## 9. Definition of done
 

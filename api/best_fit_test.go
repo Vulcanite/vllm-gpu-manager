@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -227,7 +228,7 @@ func TestIncompleteWeightShards(t *testing.T) {
 	}
 }
 func TestModelSizingSupportAndOverflow(t *testing.T) {
-	for _, extra := range []string{`"model_type":"deepseek_v4"`, `"model_type":"llama","sliding_window":4096`, `"model_type":"llama","rope_scaling":{"factor":2}`, `"model_type":"llama","vision_config":{}`} {
+	for _, extra := range []string{`"model_type":"deepseek_v4"`, `"model_type":"llama","sliding_window":4096`, `"model_type":"llama","vision_config":{}`} {
 		cache := t.TempDir()
 		config := strings.TrimSuffix(tinyVRAMConfig(8192), "}") + "," + extra + "}"
 		writeVRAMTestModel(t, cache, "test/model", config, 32)
@@ -331,5 +332,135 @@ func TestKVOverflowAndMissingCapability(t *testing.T) {
 	got := planBestFit(testFitRequest(), testSizingModel(), []GPUInfo{g}, nil)
 	if got.Proposal != nil {
 		t.Fatal("missing compute capability accepted")
+	}
+}
+
+func TestSizingRoPEMetadataDoesNotChangeKVGeometry(t *testing.T) {
+	cases := []struct {
+		name, modelType, dtypeKey, ropeKey, ropeJSON string
+		limit                                        int
+	}{
+		{"llama-3.1", "llama", "torch_dtype", "rope_scaling", `{"rope_type":"llama3","factor":8,"low_freq_factor":1,"high_freq_factor":4,"original_max_position_embeddings":8192}`, 131072},
+		{"llama-3.2", "llama", "torch_dtype", "rope_scaling", `{"rope_type":"llama3","factor":32,"low_freq_factor":1,"high_freq_factor":4,"original_max_position_embeddings":8192}`, 131072},
+		{"llama-3.3", "llama", "torch_dtype", "rope_scaling", `{"rope_type":"llama3","factor":8,"low_freq_factor":1,"high_freq_factor":4,"original_max_position_embeddings":8192}`, 131072},
+		{"recent-transformers-default", "qwen3", "dtype", "rope_parameters", `{"rope_type":"default","rope_theta":1000000}`, 40960},
+		{"recent-transformers-scaled", "llama", "dtype", "rope_parameters", `{"rope_type":"llama3","rope_theta":500000,"factor":8,"original_max_position_embeddings":8192}`, 131072},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			var config map[string]interface{}
+			if err := json.Unmarshal([]byte(tinyVRAMConfig(tt.limit)), &config); err != nil {
+				t.Fatal(err)
+			}
+			delete(config, "torch_dtype")
+			config[tt.dtypeKey] = "bfloat16"
+			config["model_type"] = tt.modelType
+			var rope interface{}
+			if err := json.Unmarshal([]byte(tt.ropeJSON), &rope); err != nil {
+				t.Fatal(err)
+			}
+			baselineJSON, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			baseline, err := readModelKVCacheEstimate(baselineJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config[tt.ropeKey] = rope
+			data, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cache := t.TempDir()
+			writeVRAMTestModel(t, cache, "test/model", string(data), 32)
+			p, err := activeSizingConfig(cache, "test/model")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(filepath.Dir(p), "model.safetensors"), make([]byte, 100), 0600); err != nil {
+				t.Fatal(err)
+			}
+			model, err := loadSizingModel(cache, "test/model")
+			if err != nil {
+				t.Fatalf("RoPE metadata should not disable sizing: %v", err)
+			}
+			if model.KV.fullBytesPerToken() != baseline.fullBytesPerToken() {
+				t.Fatal("RoPE metadata changed KV bytes per token")
+			}
+			if model.KV.DefaultMaxModelLen != tt.limit {
+				t.Fatalf("must retain configured context, not multiply it by the RoPE factor: %+v", model.KV)
+			}
+			req := testFitRequest()
+			req.Purpose = "custom"
+			req.TargetContext = tt.limit
+			got := planBestFit(req, model, []GPUInfo{testGPU(0, 24)}, nil)
+			if got.Proposal == nil || got.Proposal.MaxLen != tt.limit {
+				t.Fatalf("expected proposal within the configured context: %+v", got)
+			}
+		})
+	}
+}
+
+func TestBestFitIncludesModelMaximum(t *testing.T) {
+	for _, tt := range []struct {
+		name, purpose string
+		gib           uint64
+		want          int
+	}{
+		{"non-tier maximum fits", "coding", 24, 40960},
+		{"non-tier maximum exceeds memory", "coding", 12, 32768},
+		{"purpose ceiling remains respected", "conversation", 24, 32768},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := testFitRequest()
+			req.Purpose = tt.purpose
+			model := testSizingModel()
+			model.KV.ModelType = "qwen3"
+			model.KV.DefaultMaxModelLen = 40960
+			got := planBestFit(req, model, []GPUInfo{testGPU(0, tt.gib)}, nil)
+			if got.Proposal == nil || got.Proposal.MaxLen != tt.want {
+				t.Fatalf("context=%+v want %d", got.Proposal, tt.want)
+			}
+		})
+	}
+	req := testFitRequest()
+	model := testSizingModel()
+	model.KV.DefaultMaxModelLen = 1024
+	if got := planBestFit(req, model, []GPUInfo{testGPU(0, 24)}, nil); got.Proposal != nil {
+		t.Fatal("a model limit below the automatic practical floor must remain manual")
+	}
+}
+
+func TestBestFitNormalizesCPUOffloadLikeLaunch(t *testing.T) {
+	for _, raw := range []string{"4 ", " 4", "\t4\n", " 0 ", " 00 ", " ", ""} {
+		t.Run(fmt.Sprintf("%q", raw), func(t *testing.T) {
+			expected, err := normalizeCPUOffloadGB(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := testFitRequest()
+			req.Constraints.CPUOffloadGB = raw
+			if err := req.validate(); err != nil {
+				t.Fatalf("launch accepts this offload value: %v", err)
+			}
+			if req.Constraints.CPUOffloadGB != strconv.Itoa(expected) {
+				t.Fatalf("offload not canonicalized: %q", req.Constraints.CPUOffloadGB)
+			}
+			reason := unsupportedBestFitConstraints(req.Constraints)
+			if expected == 0 && reason != "" {
+				t.Fatalf("zero offload should not prevent sizing: %s", reason)
+			}
+			if expected > 0 && !strings.Contains(reason, "CPU offload requires manual sizing") {
+				t.Fatalf("positive offload should retain its explicit manual-sizing outcome: %s", reason)
+			}
+		})
+	}
+	for _, raw := range []string{"4.5 ", "-1 ", "bad ", "1048577 "} {
+		req := testFitRequest()
+		req.Constraints.CPUOffloadGB = raw
+		if err := req.validate(); err == nil {
+			t.Fatalf("invalid/unbounded offload accepted: %q", raw)
+		}
 	}
 }

@@ -24,7 +24,7 @@ export const bestFitConstraints = (config) => ({
   dtype: config.dtype || 'auto',
   kv_cache_dtype: config.kvCacheDType || 'auto',
   parallelism_mode: config.parallelismMode || 'tensor',
-  cpu_offload_gb: String(config.cpuOffloadGB || '0'),
+  cpu_offload_gb: String(config.cpuOffloadGB || '0').trim() || '0',
   max_num_seqs: Number(config.maxNumSeqs) || 0,
   has_extra_args: Boolean(String(config.extraVLLMArgs || '').trim()),
   speculative: Boolean(String(config.speculativeConfig || '').trim()),
