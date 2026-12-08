@@ -40,27 +40,27 @@ docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 
 ## Install vLLM GPU Manager
 
-Download from [GitHub Releases](https://github.com/Vulcanite/vllm-gpu-manager/releases). The commands below use v1.1.1; replace the version for other releases.
+Download from [GitHub Releases](https://github.com/Vulcanite/vllm-gpu-manager/releases). The commands below use v1.2.0; replace the version for other releases.
 
 <Tabs groupId="install">
 <TabItem value="deb" label="Debian / Ubuntu" default>
 
 ```bash
-sudo apt install ./vllm-manager_1.1.1_amd64.deb   # or _arm64.deb
+sudo apt install ./vllm-manager_1.2.0_amd64.deb   # or _arm64.deb
 ```
 
 </TabItem>
 <TabItem value="rpm" label="RHEL / Rocky / Fedora">
 
 ```bash
-sudo dnf install ./vllm-manager-1.1.1-1.amd64.rpm   # or .arm64.rpm
+sudo dnf install ./vllm-manager-1.2.0-1.amd64.rpm   # or .arm64.rpm
 ```
 
 </TabItem>
 <TabItem value="binary" label="Standalone binary">
 
 ```bash
-curl -fsSL https://github.com/Vulcanite/vllm-gpu-manager/releases/download/v1.1.1/vllm-manager-v1.1.1-linux-amd64 -o vllm-manager
+curl -fsSL https://github.com/Vulcanite/vllm-gpu-manager/releases/download/v1.2.0/vllm-manager-v1.2.0-linux-amd64 -o vllm-manager
 chmod +x vllm-manager
 ./vllm-manager version
 ```
