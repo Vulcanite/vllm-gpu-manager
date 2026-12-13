@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -1026,6 +1027,33 @@ func runDashboard(opts dashboardOptions) {
 	}
 	syncMonitoringTargets(opts.Monitoring)
 
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+
+	serve := func() error {
+		if opts.HTTPSEnabled {
+			return server.ListenAndServeTLS(certFile, keyFile)
+		}
+		return server.ListenAndServe()
+	}
+	if err := serveDashboard(server, serve, signals); err != nil {
+		// serveDashboard has already flushed counts and cleared the
+		// heartbeat; exit non-zero only for a real server failure.
+		log.Fatal(err)
+	}
+}
+
+// serveDashboard runs the server with the heartbeat and proxy-count flusher
+// until it fails or a signal arrives. On a signal it cancels the base
+// context of every request (so long-lived log streams return), shuts the
+// server down, and returns nil. The flusher's final flush and the heartbeat
+// clear always run before it returns.
+func serveDashboard(server *http.Server, serve func() error, signals <-chan os.Signal) error {
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
+	server.BaseContext = func(net.Listener) context.Context { return baseCtx }
+
 	heartbeatStop := startHeartbeatRefresher()
 	countFlushStop := startProxyRequestCountFlusher()
 	defer func() {
@@ -1035,31 +1063,23 @@ func runDashboard(opts dashboardOptions) {
 	}()
 
 	errCh := make(chan error, 1)
-	go func() {
-		if opts.HTTPSEnabled {
-			errCh <- server.ListenAndServeTLS(certFile, keyFile)
-			return
-		}
-		errCh <- server.ListenAndServe()
-	}()
-
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(signals)
+	go func() { errCh <- serve() }()
 
 	select {
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
+			return err
 		}
 	case sig := <-signals:
 		log.Printf("Received %s; shutting down dashboard", sig)
+		cancelBase()
 		ctx, cancel := context.WithTimeout(context.Background(), dashboardShutdownTimeout)
 		defer cancel()
 		if err := server.Shutdown(ctx); err != nil {
-			log.Fatalf("failed to shut down dashboard cleanly: %v", err)
+			log.Printf("dashboard did not shut down cleanly: %v", err)
 		}
 	}
+	return nil
 }
 
 func mustParseDashboardPort(port string) int {
@@ -1081,7 +1101,9 @@ func startHeartbeatRefresher() func() {
 	if err := writeHeartbeat(pid, time.Now()); err != nil {
 		log.Printf("[HEARTBEAT] failed to write initial heartbeat: %v", err)
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(heartbeatRefreshInterval)
 		defer ticker.Stop()
 		for {
@@ -1095,7 +1117,8 @@ func startHeartbeatRefresher() func() {
 			}
 		}
 	}()
-	return func() { close(stop) }
+	// Wait for the goroutine so no refresh can land after clearHeartbeat.
+	return func() { close(stop); <-done }
 }
 
 // checkDashboardExposure refuses to expose an unauthenticated dashboard beyond

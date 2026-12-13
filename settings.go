@@ -819,7 +819,9 @@ func flushProxyRequestCounts() error {
 
 func startProxyRequestCountFlusher() func() {
 	stop := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(proxyRequestCountFlushInterval)
 		defer ticker.Stop()
 		for {
@@ -836,7 +838,8 @@ func startProxyRequestCountFlusher() func() {
 			}
 		}
 	}()
-	return func() { close(stop) }
+	// Wait for the final flush so callers can rely on it having happened.
+	return func() { close(stop); <-done }
 }
 
 // sortedServerAPIKeyNames returns the keys in deterministic order for

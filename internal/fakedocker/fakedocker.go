@@ -44,6 +44,9 @@ type Daemon struct {
 	PullHook     func()
 	ImageMissing bool
 	LogsBody     string
+	// LogsFollowBlocks makes followed log requests stay open until the
+	// client goes away, like a running container's log stream.
+	LogsFollowBlocks bool
 }
 
 var versionPrefix = regexp.MustCompile(`^/v[0-9.]+`)
@@ -171,6 +174,12 @@ func (fd *Daemon) serve(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 3 && parts[0] == "containers" && parts[2] == "logs":
 		w.Header().Set("Content-Type", "application/vnd.docker.raw-stream")
 		_, _ = w.Write([]byte(fd.LogsBody))
+		if fd.LogsFollowBlocks && r.URL.Query().Get("follow") == "1" {
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		}
 	case len(parts) == 2 && parts[0] == "containers" && r.Method == http.MethodDelete:
 		fd.mu.Lock()
 		c := fd.lookup(parts[1])
