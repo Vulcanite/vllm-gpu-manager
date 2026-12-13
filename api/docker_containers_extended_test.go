@@ -31,7 +31,7 @@ func TestBuildVLLMServeArgsComprehensive(t *testing.T) {
 		ExtraVLLMArgs:             []string{"--chat-template", "/tmp/template.jinja"},
 	}
 
-	args := buildVLLMServeArgs(spec, "sk-secret-key")
+	args := buildVLLMServeArgs(spec)
 
 	expectedTokens := []string{
 		"--model", "Qwen/Qwen2.5-Coder-32B-Instruct",
@@ -54,7 +54,6 @@ func TestBuildVLLMServeArgsComprehensive(t *testing.T) {
 		"--enable-expert-parallel",
 		"--no-enable-flashinfer-autotune",
 		"--speculative-config", `{"method":"eagle"}`,
-		"--api-key", "sk-secret-key",
 		"--chat-template", "/tmp/template.jinja",
 	}
 
@@ -62,6 +61,9 @@ func TestBuildVLLMServeArgsComprehensive(t *testing.T) {
 		if !containsArg(args, token) {
 			t.Errorf("expected buildVLLMServeArgs to contain %q, but got args: %v", token, args)
 		}
+	}
+	if containsArg(args, "--api-key") {
+		t.Errorf("buildVLLMServeArgs must not put the API key on the command line: %v", args)
 	}
 }
 
@@ -73,7 +75,7 @@ func TestBuildVLLMServeArgsPipelineMode(t *testing.T) {
 		ParallelismMode: ParallelismPipeline,
 	}
 
-	args := buildVLLMServeArgs(spec, "")
+	args := buildVLLMServeArgs(spec)
 
 	if !containsArg(args, "--pipeline-parallel-size") {
 		t.Errorf("pipeline parallel flag missing in args: %v", args)

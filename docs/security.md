@@ -62,7 +62,8 @@ graph LR
 Redaction is applied at specific points rather than to every log line:
 
 - **API error logs** pass through [`redactSensitive`](https://github.com/Vulcanite/vllm-gpu-manager/blob/master/http_helpers.go#L45), which scrubs `HF_TOKEN=`, `hf_token=`, `VLLM_API_KEY=`, `VLLM_MANAGER_PASSWORD=`, `--api-key` values, and `-H "Authorization: ..."` arguments.
-- **Docker API operation logs** redact `HF_TOKEN=` environment values and `--api-key` arguments before logging container commands.
+- **Docker API operation logs** redact `HF_TOKEN=` and `VLLM_API_KEY=` environment values and `--api-key` arguments before logging container commands.
+- **Process listings**: the vLLM API key is passed to model containers as the `VLLM_API_KEY` environment variable, not as `--api-key` on the command line, so it doesn't appear in host `ps` output. Readiness probes call the published host port from the manager process; for containers without a host port, the `docker exec curl` probe reads the `Authorization` header from stdin. Environment values remain visible to `docker inspect`, which requires Docker access (root-equivalent). Download containers, which carry `HF_TOKEN`, are removed as soon as their result has been read.
 - **Audit log parameters** drop keys that look like secrets (`*api_key*`, `token`, `*_token`, and similar) before the event is written to `audit.log` (mode `0600`).
 
 Free-form error text stored in audit events is not passed through `redactSensitive`.

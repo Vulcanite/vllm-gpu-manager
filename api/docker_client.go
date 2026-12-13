@@ -391,6 +391,9 @@ func redactDockerSecret(value string) string {
 	if strings.HasPrefix(value, "HF_TOKEN=") {
 		return "HF_TOKEN=<redacted>"
 	}
+	if strings.HasPrefix(value, vllmAPIKeyEnvName+"=") {
+		return vllmAPIKeyEnvName + "=<redacted>"
+	}
 	return redactFlagValue(value, "--api-key")
 }
 

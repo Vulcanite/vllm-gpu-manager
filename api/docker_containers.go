@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"sort"
@@ -263,10 +264,13 @@ func buildActiveModel(vc managedVLLMContainer) (ActiveModel, bool) {
 		model.Model = vc.labels[containerModelLabel]
 	}
 
+	var env []string
+	if metadata.Config != nil {
+		env = metadata.Config.Env
+	}
+	model.APIKey = apiKeyFromContainer(env, args)
+
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--api-key" && i+1 < len(args) {
-			model.APIKey = args[i+1]
-		}
 		if hasLaunchSpec {
 			continue
 		}
@@ -623,14 +627,14 @@ func healthCheckActiveModels(models []ActiveModel, fallbackAPIKey string) {
 		if effectiveKey == "" {
 			effectiveKey = fallbackAPIKey
 		}
-		go func(index int, containerID string, port string, currentMaxLen string, apiKey string) {
+		go func(index int, containerID string, bindIP string, port string, currentMaxLen string, apiKey string) {
 			result := activeModelHealthResult{index: index}
-			result.ready, result.maxLen = activeModelHealthProbe(containerID, port, currentMaxLen, apiKey)
+			result.ready, result.maxLen = activeModelHealthProbe(containerID, bindIP, port, currentMaxLen, apiKey)
 			select {
 			case results <- result:
 			default:
 			}
-		}(i, models[i].ContainerID, models[i].Port, models[i].MaxLen, effectiveKey)
+		}(i, models[i].ContainerID, models[i].BindIP, models[i].Port, models[i].MaxLen, effectiveKey)
 		launched++
 	}
 
@@ -643,23 +647,90 @@ func healthCheckActiveModels(models []ActiveModel, fallbackAPIKey string) {
 	}
 }
 
-func dockerActiveModelHealthProbe(containerID string, port string, currentMaxLen string, apiKey string) (bool, string) {
+// probeHostForBindIP returns the address the manager should dial to reach a
+// container port published on bindIP, or "" when it isn't published on the
+// host.
+func probeHostForBindIP(bindIP string) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(bindIP))
+	if err != nil {
+		return ""
+	}
+	if addr.IsUnspecified() {
+		if addr.Is6() {
+			return "::1"
+		}
+		return "127.0.0.1"
+	}
+	return addr.String()
+}
+
+type modelsResponse struct {
+	Data []struct {
+		MaxModelLen int `json:"max_model_len"`
+	} `json:"data"`
+}
+
+func maxLenFromModelsBody(body []byte) string {
+	var resp modelsResponse
+	if err := json.Unmarshal(body, &resp); err == nil && len(resp.Data) > 0 {
+		return strconv.Itoa(resp.Data[0].MaxModelLen)
+	}
+	return ""
+}
+
+// dockerActiveModelHealthProbe checks /v1/models. When the port is published
+// on the host it probes over HTTP from the manager process; otherwise it
+// falls back to `docker exec curl`, passing the Authorization header on stdin
+// (`-H @-`) so the key never appears in a process argv.
+func dockerActiveModelHealthProbe(containerID string, bindIP string, port string, currentMaxLen string, apiKey string) (bool, string) {
+	if host := probeHostForBindIP(bindIP); host != "" {
+		return httpActiveModelHealthProbe(host, port, currentMaxLen, apiKey)
+	}
+	return execActiveModelHealthProbe(containerID, port, currentMaxLen, apiKey)
+}
+
+func httpActiveModelHealthProbe(host string, port string, currentMaxLen string, apiKey string) (bool, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/v1/models", nil)
+	if err != nil {
+		return false, ""
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false, ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, ""
+	}
+	if currentMaxLen != "default" {
+		return true, ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return true, ""
+	}
+	return true, maxLenFromModelsBody(body)
+}
+
+func execActiveModelHealthProbe(containerID string, port string, currentMaxLen string, apiKey string) (bool, string) {
 	ready := false
 	maxLen := ""
 	_ = withDockerClient(modelHealthCheckTimeout, func(dCtx context.Context, cli *dockerclient.Client) error {
-		curlArgs := []string{
-			"curl", "-sf",
-			"--max-time", "4",
-			"-o", "/dev/null",
-			"-w", "%{http_code}",
-		}
+		// One request: body to stdout, then the status code on its own line.
+		curlArgs := []string{"curl", "-s", "--max-time", "4", "-w", "\n%{http_code}"}
 		if apiKey != "" {
-			curlArgs = append(curlArgs, "-H", "Authorization: Bearer "+apiKey)
+			curlArgs = append(curlArgs, "-H", "@-")
 		}
 		curlArgs = append(curlArgs, fmt.Sprintf("http://127.0.0.1:%s/v1/models", port))
 
 		execCreate, err := cli.ExecCreate(dCtx, containerID, dockerclient.ExecCreateOptions{
 			Cmd:          curlArgs,
+			AttachStdin:  apiKey != "",
 			AttachStdout: true,
 			AttachStderr: false,
 		})
@@ -672,50 +743,28 @@ func dockerActiveModelHealthProbe(containerID string, port string, currentMaxLen
 			return err
 		}
 		defer attach.Close()
+		if apiKey != "" {
+			if _, err := io.WriteString(attach.Conn, "Authorization: Bearer "+apiKey+"\n"); err != nil {
+				return err
+			}
+			if err := attach.CloseWrite(); err != nil {
+				return err
+			}
+		}
 
 		var stdoutBuf bytes.Buffer
 		if _, err := stdcopy.StdCopy(&stdoutBuf, io.Discard, attach.Reader); err != nil {
 			return err
 		}
-		attach.Close()
-
-		statusCode := strings.TrimSpace(stdoutBuf.String())
-		ready = statusCode == "200"
-
+		out := strings.TrimRight(stdoutBuf.String(), "\n")
+		idx := strings.LastIndex(out, "\n")
+		body, status := "", out
+		if idx >= 0 {
+			body, status = out[:idx], out[idx+1:]
+		}
+		ready = strings.TrimSpace(status) == "200"
 		if ready && currentMaxLen == "default" {
-			var bodyBuf bytes.Buffer
-			curlFull := append([]string{
-				"curl", "-sf",
-				"--max-time", "4",
-			}, func() []string {
-				if apiKey != "" {
-					return []string{"-H", "Authorization: Bearer " + apiKey}
-				}
-				return nil
-			}()...)
-			curlFull = append(curlFull, fmt.Sprintf("http://127.0.0.1:%s/v1/models", port))
-
-			execBody, err := cli.ExecCreate(dCtx, containerID, dockerclient.ExecCreateOptions{
-				Cmd:          curlFull,
-				AttachStdout: true,
-				AttachStderr: false,
-			})
-			if err == nil {
-				attachBody, err := cli.ExecAttach(dCtx, execBody.ID, dockerclient.ExecAttachOptions{})
-				if err == nil {
-					defer attachBody.Close()
-					if _, err := stdcopy.StdCopy(&bodyBuf, io.Discard, attachBody.Reader); err == nil {
-						var modelResp struct {
-							Data []struct {
-								MaxModelLen int `json:"max_model_len"`
-							} `json:"data"`
-						}
-						if err := json.NewDecoder(&bodyBuf).Decode(&modelResp); err == nil && len(modelResp.Data) > 0 {
-							maxLen = strconv.Itoa(modelResp.Data[0].MaxModelLen)
-						}
-					}
-				}
-			}
+			maxLen = maxLenFromModelsBody([]byte(body))
 		}
 		return nil
 	})
@@ -882,7 +931,10 @@ func normalizeParallelismMode(mode string, gpus int) (string, error) {
 	return mode, nil
 }
 
-func buildVLLMServeArgs(spec LaunchSpec, apiKey string) []string {
+// buildVLLMServeArgs builds the vLLM command line. The API key is never part
+// of it: it is passed as VLLM_API_KEY in the container environment (see
+// vllmAPIKeyEnv) so it doesn't show up in host `ps` output.
+func buildVLLMServeArgs(spec LaunchSpec) []string {
 	cmd := []string{
 		"--model", spec.Model,
 		"--host", "0.0.0.0",
@@ -945,10 +997,39 @@ func buildVLLMServeArgs(spec LaunchSpec, apiKey string) []string {
 		cmd = append(cmd, "--speculative-config", spec.SpeculativeConfig)
 	}
 	cmd = append(cmd, spec.ExtraVLLMArgs...)
-	if apiKey != "" {
-		cmd = append(cmd, "--api-key", apiKey)
-	}
 	return cmd
+}
+
+// vllmAPIKeyEnvName is read by vLLM's OpenAI server when --api-key is absent
+// (vllm/entrypoints/openai/api_server.py, v0.23.0).
+const vllmAPIKeyEnvName = "VLLM_API_KEY"
+
+// vllmAPIKeyEnv returns the container env entry carrying the API key, or nil.
+func vllmAPIKeyEnv(apiKey string) []string {
+	if apiKey == "" {
+		return nil
+	}
+	return []string{vllmAPIKeyEnvName + "=" + apiKey}
+}
+
+// apiKeyFromContainer recovers a server container's API key: from
+// VLLM_API_KEY in its env, or from --api-key in its command for containers
+// created by older versions.
+func apiKeyFromContainer(env []string, args []string) string {
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, vllmAPIKeyEnvName+"="); ok && value != "" {
+			return value
+		}
+	}
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--api-key" && i+1 < len(args) {
+			return args[i+1]
+		}
+		if value, ok := strings.CutPrefix(args[i], "--api-key="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 func normalizeTokenizerMode(mode string) (string, error) {
@@ -1380,7 +1461,8 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 	// Warn if the configured image is not present locally.
 	checkVLLMImageExists()
 
-	cmd := buildVLLMServeArgs(args.launchSpec, args.effectiveAPIKey)
+	cmd := buildVLLMServeArgs(args.launchSpec)
+	env = append(env, vllmAPIKeyEnv(args.effectiveAPIKey)...)
 
 	return withDockerClient(execTimeoutStart, func(ctx context.Context, cli *dockerclient.Client) error {
 		if err := ensureDockerImage(ctx, cli, VLLMImage); err != nil {

@@ -324,7 +324,7 @@ func TestBuildVLLMServeArgsUsesSingleParallelismMode(t *testing.T) {
 		MemUtil:         "0.9",
 		DType:           "auto",
 		ParallelismMode: ParallelismTensor,
-	}, "")
+	})
 	if !hasArgPair(tensorArgs, "--tensor-parallel-size", "2") || slices.Contains(tensorArgs, "--pipeline-parallel-size") {
 		t.Fatalf("tensor args=%v", tensorArgs)
 	}
@@ -340,7 +340,7 @@ func TestBuildVLLMServeArgsUsesSingleParallelismMode(t *testing.T) {
 		DType:           "float32",
 		ParallelismMode: ParallelismPipeline,
 		ExtraVLLMArgs:   []string{"--block-size", "256"},
-	}, "")
+	})
 	if !hasArgPair(pipelineArgs, "--pipeline-parallel-size", "4") || slices.Contains(pipelineArgs, "--tensor-parallel-size") {
 		t.Fatalf("pipeline args=%v", pipelineArgs)
 	}
@@ -350,8 +350,8 @@ func TestBuildVLLMServeArgsUsesSingleParallelismMode(t *testing.T) {
 }
 
 func TestBuildVLLMServeArgsHonorsPrefixCaching(t *testing.T) {
-	enabled := buildVLLMServeArgs(LaunchSpec{Model: "test/model", Port: 8080, GPUs: 1, MemUtil: "0.9", EnablePrefixCaching: true}, "")
-	disabled := buildVLLMServeArgs(LaunchSpec{Model: "test/model", Port: 8080, GPUs: 1, MemUtil: "0.9"}, "")
+	enabled := buildVLLMServeArgs(LaunchSpec{Model: "test/model", Port: 8080, GPUs: 1, MemUtil: "0.9", EnablePrefixCaching: true})
+	disabled := buildVLLMServeArgs(LaunchSpec{Model: "test/model", Port: 8080, GPUs: 1, MemUtil: "0.9"})
 	if !slices.Contains(enabled, "--enable-prefix-caching") || slices.Contains(enabled, "--no-enable-prefix-caching") {
 		t.Fatalf("enabled args=%v", enabled)
 	}
@@ -558,7 +558,7 @@ func TestHealthCheckActiveModelsUpdatesReadyAndDefaultMaxLen(t *testing.T) {
 		apiKey        string
 	}
 	argsCh := make(chan probeArgs, 1)
-	activeModelHealthProbe = func(containerID string, port string, currentMaxLen string, apiKey string) (bool, string) {
+	activeModelHealthProbe = func(containerID string, bindIP string, port string, currentMaxLen string, apiKey string) (bool, string) {
 		argsCh <- probeArgs{containerID: containerID, port: port, currentMaxLen: currentMaxLen, apiKey: apiKey}
 		return true, "4096"
 	}
