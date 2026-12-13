@@ -325,6 +325,23 @@ func getConfigInt(primary map[string]interface{}, fallback map[string]interface{
 	return 0, false
 }
 
+// getConfigIntKeyFirst is like getConfigInt but tries each name in both
+// configs before moving to the next name, so name priority beats config
+// priority.
+func getConfigIntKeyFirst(primary map[string]interface{}, fallback map[string]interface{}, names ...string) (int, bool) {
+	for _, name := range names {
+		for _, config := range []map[string]interface{}{primary, fallback} {
+			if config == nil {
+				continue
+			}
+			if value, ok := jsonInt(config[name]); ok {
+				return value, true
+			}
+		}
+	}
+	return 0, false
+}
+
 func getConfigString(primary map[string]interface{}, fallback map[string]interface{}, names ...string) (string, bool) {
 	configs := []map[string]interface{}{primary}
 	if fallback != nil {
@@ -415,7 +432,10 @@ func readModelKVCacheEstimate(data []byte) (modelKVCacheEstimate, error) {
 		config = textConfig
 	}
 
-	maxModelLen, _ := getConfigInt(
+	// sliding_window is an attention window, not a context limit, so it is
+	// deliberately not a fallback here. Key-first lookup lets a root
+	// max_position_embeddings beat a lower-priority key in text_config.
+	maxModelLen, _ := getConfigIntKeyFirst(
 		config,
 		root,
 		"max_position_embeddings",
@@ -424,7 +444,6 @@ func readModelKVCacheEstimate(data []byte) (modelKVCacheEstimate, error) {
 		"model_max_length",
 		"seq_length",
 		"n_positions",
-		"sliding_window",
 	)
 	modelType, _ := getConfigString(config, root, "model_type")
 	estimate := modelKVCacheEstimate{
