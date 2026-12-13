@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -1254,6 +1255,13 @@ func StartModel(cfg LaunchConfig) error {
 		return err
 	}
 
+	// Pull the image (which can take many minutes) before taking launchMu,
+	// so a slow pull neither blocks other launches nor eats the container
+	// start timeout.
+	if err := ensureVLLMImageFn(); err != nil {
+		return fmt.Errorf("failed to ensure vLLM image %s: %v", VLLMImage, err)
+	}
+
 	launchMu.Lock()
 	defer launchMu.Unlock()
 
@@ -1506,17 +1514,38 @@ func serverContainerEnv(args startManagedServerArgs) []string {
 	return append(env, vllmAPIKeyEnv(args.effectiveAPIKey)...)
 }
 
+// imagePullTimeout bounds a vLLM image pull, which runs outside launchMu.
+const imagePullTimeout = 30 * time.Minute
+
+// ensureVLLMImageFn pulls the configured vLLM image if it isn't local. A
+// package var so tests can stub it.
+var ensureVLLMImageFn = func() error {
+	return withDockerClient(imagePullTimeout, func(ctx context.Context, cli *dockerclient.Client) error {
+		return ensureDockerImage(ctx, cli, VLLMImage)
+	})
+}
+
+// requireLocalImage fails fast when the image isn't present; under launchMu
+// the image must already have been pulled by ensureVLLMImageFn.
+func requireLocalImage(ctx context.Context, cli *dockerclient.Client, imageName string) error {
+	logDockerAPI("image inspect", imageName)
+	if _, err := cli.ImageInspect(ctx, imageName); err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return fmt.Errorf("image %s is not available locally; it must be pulled before launch", imageName)
+		}
+		return err
+	}
+	return nil
+}
+
 func startManagedServerContainer(args startManagedServerArgs) error {
 	env := serverContainerEnv(args)
-
-	// Warn if the configured image is not present locally.
-	checkVLLMImageExists()
 
 	cmd := buildVLLMServeArgs(args.launchSpec)
 
 	return withDockerClient(execTimeoutStart, func(ctx context.Context, cli *dockerclient.Client) error {
-		if err := ensureDockerImage(ctx, cli, VLLMImage); err != nil {
-			return fmt.Errorf("failed to ensure vLLM image: %v", err)
+		if err := requireLocalImage(ctx, cli, VLLMImage); err != nil {
+			return err
 		}
 
 		portStr := strconv.Itoa(args.port)

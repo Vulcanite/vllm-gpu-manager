@@ -15,8 +15,8 @@ func TestFindManagedContainer(t *testing.T) {
 	}{
 		{"", "", false},
 		{"a", "", false},
-		{"abcdef01234", "", false},  // 11 chars: too short for a prefix
-		{"abcdef012345", "", true},  // 12 chars, ambiguous
+		{"abcdef01234", "", false}, // 11 chars: too short for a prefix
+		{"abcdef012345", "", true}, // 12 chars, ambiguous
 		{"fedcba987654", "fedcba987654cccc", false},
 		{"abcdef012345bbbb", "abcdef012345bbbb", false},
 		{"vllm-one-8000", "abcdef012345aaaa", false},

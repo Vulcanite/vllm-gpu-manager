@@ -425,16 +425,3 @@ func redactFlagValue(value string, flag string) string {
 	}
 	return strings.Join(fields, " ")
 }
-
-// checkVLLMImageExists verifies the configured vLLM image is present locally.
-// It warns but does not hard-fail — the Docker API launch path pulls the image
-// if the image is absent and network is available.
-func checkVLLMImageExists() {
-	_ = withDockerClient(execTimeoutShort, func(ctx context.Context, cli *dockerclient.Client) error {
-		logDockerAPI("image inspect", VLLMImage)
-		if _, err := cli.ImageInspect(ctx, VLLMImage); err != nil {
-			logDockerMessage("WARNING: image %s not found locally — Docker API will attempt to pull it, which may take several minutes", VLLMImage)
-		}
-		return nil
-	})
-}

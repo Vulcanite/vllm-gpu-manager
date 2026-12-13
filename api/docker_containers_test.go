@@ -14,6 +14,15 @@ import (
 	"github.com/moby/moby/api/types/container"
 )
 
+// stubImagePull replaces the pre-lock image pull so StartModel tests don't
+// need Docker.
+func stubImagePull(t *testing.T, fn func() error) {
+	t.Helper()
+	original := ensureVLLMImageFn
+	t.Cleanup(func() { ensureVLLMImageFn = original })
+	ensureVLLMImageFn = fn
+}
+
 func stubGPUInfo(t *testing.T, fn func() ([]GPUInfo, error)) {
 	t.Helper()
 	original := getGPUInfo
@@ -891,6 +900,7 @@ func freeTCPPort(t *testing.T) int {
 }
 
 func TestStartModelSerializesConcurrentLaunchesOnSameGPU(t *testing.T) {
+	stubImagePull(t, func() error { return nil })
 	hfCache := t.TempDir()
 	modelA := "test/alpha"
 	modelB := "test/beta"
