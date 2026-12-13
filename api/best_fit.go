@@ -145,7 +145,7 @@ func (r *BestFitRequest) validate() error {
 	}
 	// Match launch normalization, including whitespace and empty/zero values.
 	cpuOffloadGB, err := normalizeCPUOffloadGB(r.Constraints.CPUOffloadGB)
-	if err != nil || cpuOffloadGB > 1048576 {
+	if err != nil || cpuOffloadGB > maxCPUOffloadGB {
 		return validationError("invalid CPU offload constraint")
 	}
 	r.Constraints.CPUOffloadGB = strconv.Itoa(cpuOffloadGB)
