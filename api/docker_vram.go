@@ -849,6 +849,10 @@ func CheckModelFitsInVRAM(model string, hfCache string, selectedGPUs []GPUInfo, 
 	kvBytesPerTokenPerGPU := requirement.KVBytesPerToken
 
 	for _, gpu := range selectedGPUs {
+		if gpu.MemoryUnknown {
+			log.Printf("[VRAM] WARNING: GPU %d reports memory as unknown; skipping its VRAM fit checks", gpu.ID)
+			continue
+		}
 		// The budget is total×util, not MemoryFree.
 		// MemoryFree is volatile and doesn't represent what vLLM will actually get.
 		utilizationBudget := uint64(float64(gpu.MemoryTotal) * utilization)

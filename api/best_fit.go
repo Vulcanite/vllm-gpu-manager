@@ -370,7 +370,26 @@ func bestFitPlacements(req BestFitRequest, gpus []GPUInfo, committed map[int]flo
 	return placements
 }
 
+// planBestFit sizes placements only on GPUs whose memory nvidia-smi reported;
+// GPUs with unknown memory are left out and named in a warning.
 func planBestFit(req BestFitRequest, m sizingModel, gpus []GPUInfo, active []ActiveModel) BestFitResponse {
+	known := make([]GPUInfo, 0, len(gpus))
+	var unknownIDs []string
+	for _, g := range gpus {
+		if g.MemoryUnknown {
+			unknownIDs = append(unknownIDs, strconv.Itoa(g.ID))
+			continue
+		}
+		known = append(known, g)
+	}
+	result := planBestFitKnownMemory(req, m, known, gpus, active)
+	if len(unknownIDs) > 0 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("GPU %s reports memory as unknown and was left out of sizing.", strings.Join(unknownIDs, ", ")))
+	}
+	return result
+}
+
+func planBestFitKnownMemory(req BestFitRequest, m sizingModel, gpus []GPUInfo, allGPUs []GPUInfo, active []ActiveModel) BestFitResponse {
 	result := bestFitBase(req)
 	result.Targets.ModelContextLimit = m.KV.DefaultMaxModelLen
 	if why := unsupportedBestFitConstraints(req.Constraints); why != "" {
@@ -392,7 +411,7 @@ func planBestFit(req BestFitRequest, m sizingModel, gpus []GPUInfo, active []Act
 		result.Reasons = []string{"Expected concurrency exceeds Max Num Seqs. Adjust that scheduler limit explicitly first."}
 		return result
 	}
-	committed := bestFitCommitted(gpus, active)
+	committed := bestFitCommitted(allGPUs, active)
 	placements := bestFitPlacements(req, gpus, committed)
 	if len(placements) == 0 {
 		result.Status = "cannot_fit"
