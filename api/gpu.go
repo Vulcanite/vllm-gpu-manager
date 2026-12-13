@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"os/user"
@@ -31,6 +32,9 @@ type GPUInfo struct {
 	GPUUtilization    uint32       `json:"gpu_utilization"`
 	ComputeCapability string       `json:"compute_capability,omitempty"`
 	Processes         []GPUProcess `json:"processes,omitempty"`
+	// MemoryUnknown is set when nvidia-smi reported memory as [N/A] or in a
+	// form we couldn't parse; the memory fields are then 0, not measured.
+	MemoryUnknown bool `json:"memory_unknown,omitempty"`
 }
 
 type GPUTopologyLink struct {
@@ -199,13 +203,25 @@ func parseNvidiaSMICSV(out []byte) []GPUInfo {
 			continue
 		}
 
-		id, _ := strconv.Atoi(parts[0])
+		id, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil || id < 0 {
+			log.Printf("[GPU] skipping nvidia-smi row with unparseable index %q", parts[0])
+			continue
+		}
 		uuid := strings.TrimSpace(parts[1])
+		if uuid == "" || strings.HasPrefix(uuid, "[") {
+			log.Printf("[GPU] skipping GPU %d: nvidia-smi reported no UUID (%q)", id, parts[1])
+			continue
+		}
 		name := parts[2]
-		memTotal, _ := strconv.ParseUint(parts[3], 10, 64)
-		memUsed, _ := strconv.ParseUint(parts[4], 10, 64)
-		memFree, _ := strconv.ParseUint(parts[5], 10, 64)
-		gpuUtil, _ := strconv.ParseUint(parts[6], 10, 32)
+		memTotal, errTotal := strconv.ParseUint(strings.TrimSpace(parts[3]), 10, 64)
+		memUsed, errUsed := strconv.ParseUint(strings.TrimSpace(parts[4]), 10, 64)
+		memFree, errFree := strconv.ParseUint(strings.TrimSpace(parts[5]), 10, 64)
+		memoryUnknown := errTotal != nil || errUsed != nil || errFree != nil || memTotal == 0
+		if memoryUnknown {
+			memTotal, memUsed, memFree = 0, 0, 0
+		}
+		gpuUtil, _ := strconv.ParseUint(strings.TrimSpace(parts[6]), 10, 32)
 		computeCapability := ""
 		if len(parts) > 7 {
 			computeCapability = strings.TrimSpace(parts[7])
@@ -231,6 +247,7 @@ func parseNvidiaSMICSV(out []byte) []GPUInfo {
 			MemoryPercent:     memPercent,
 			GPUUtilization:    uint32(gpuUtil),
 			ComputeCapability: computeCapability,
+			MemoryUnknown:     memoryUnknown,
 		})
 	}
 

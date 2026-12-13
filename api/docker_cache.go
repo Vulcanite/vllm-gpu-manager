@@ -116,8 +116,29 @@ func downloadContainersForModel(containers []managedVLLMContainer, model string)
 	return result
 }
 
+// staleCreatedDownloadAge is how long a download container may sit in the
+// "created" state before it is treated as an orphan of a failed start rather
+// than a download that is about to begin.
+const staleCreatedDownloadAge = 2 * time.Minute
+
 func isDownloadRunning(vc managedVLLMContainer) bool {
+	if vc.state == "created" && isStaleCreatedContainer(vc, time.Now()) {
+		return false
+	}
 	return vc.state == "running" || vc.state == "created" || vc.state == "restarting"
+}
+
+// isStaleCreatedContainer reports whether a container has been in the
+// "created" state for longer than staleCreatedDownloadAge.
+func isStaleCreatedContainer(vc managedVLLMContainer, now time.Time) bool {
+	if vc.state != "created" {
+		return false
+	}
+	created, err := time.Parse(time.RFC3339Nano, vc.metadata.Created)
+	if err != nil {
+		return false
+	}
+	return now.Sub(created) > staleCreatedDownloadAge
 }
 
 // downloadContainerForModel returns the name of a still-running download
@@ -132,14 +153,21 @@ func downloadContainerForModel(containers []managedVLLMContainer, model string) 
 	return ""
 }
 
+// sameModelCache reports whether two model ids resolve to the same Hugging
+// Face cache directory. The comparison is case-insensitive so it errs on the
+// side of refusing a delete.
+func sameModelCache(a, b string) bool {
+	return NormalizeModelKeyForMatch(modelCacheDirName(a)) == NormalizeModelKeyForMatch(modelCacheDirName(b))
+}
+
 func ensureModelCacheCanBeDeleted(model string) error {
-	containers, err := snapshotManagedVLLMContainers()
+	containers, err := snapshotManagedContainersFn()
 	if err != nil {
 		return fmt.Errorf("failed to verify containers before deleting cache: %v", err)
 	}
 
 	for _, activeModel := range activeModelsFromContainers(containers) {
-		if activeModel.Model == model {
+		if sameModelCache(activeModel.Model, model) {
 			return validationError(
 				"Cannot delete %s because a container still references it; Remove the container first",
 				model,
@@ -147,8 +175,10 @@ func ensureModelCacheCanBeDeleted(model string) error {
 		}
 	}
 
-	if containerName := downloadContainerForModel(containers, model); containerName != "" {
-		return validationError("cannot delete %s because it is currently being downloaded by %s", model, containerName)
+	for _, vc := range containers {
+		if strings.HasPrefix(vc.name, "vllm-download-") && isDownloadRunning(vc) && sameModelCache(downloadContainerModelName(vc), model) {
+			return validationError("cannot delete %s because it is currently being downloaded by %s", model, vc.name)
+		}
 	}
 
 	return nil
@@ -167,7 +197,15 @@ func DeleteDownloadedModel(model string, hfCache string) error {
 	if strings.ContainsRune(model, 0) {
 		return validationError("model contains an invalid null byte")
 	}
+	if err := ValidateModelID(model); err != nil {
+		return err
+	}
 
+	// Hold launchMu for the whole check-then-remove so a model start can't
+	// land between the in-use check and the removal. Lock order everywhere:
+	// launchMu first, then the per-model lock.
+	launchMu.Lock()
+	defer launchMu.Unlock()
 	lock := getModelOperationLock(hfCache, model)
 	lock.Lock()
 	defer lock.Unlock()
@@ -206,16 +244,16 @@ func DeleteDownloadedModel(model string, hfCache string) error {
 	}
 
 	if err := withDockerClient(execTimeoutStart, func(ctx context.Context, cli *dockerclient.Client) error {
-		if err := ensureDockerImage(ctx, cli, "alpine"); err != nil {
-			return fmt.Errorf("failed to ensure alpine image: %v", err)
+		if err := ensureDockerImage(ctx, cli, helperImage); err != nil {
+			return fmt.Errorf("failed to ensure helper image %s: %v", helperImage, err)
 		}
 
 		containerName := fmt.Sprintf("vllm-cache-delete-%s-%d", SanitizeDockerNamePart(modelDirName), time.Now().Unix())
-		logDockerAPI("container create", containerName, "image=alpine", "bind="+fmt.Sprintf("%s:/target", hubPath))
+		logDockerAPI("container create", containerName, "image="+helperImage, "bind="+fmt.Sprintf("%s:/target", hubPath))
 		created, err := cli.ContainerCreate(ctx, dockerclient.ContainerCreateOptions{
 			Name: containerName,
 			Config: &container.Config{
-				Image: "alpine",
+				Image: helperImage,
 				Cmd:   []string{"rm", "-rf", "/target/" + modelDirName},
 			},
 			HostConfig: &container.HostConfig{
@@ -371,7 +409,7 @@ func DownloadModel(model string, hfCache string, hfToken string) (string, error)
 		return "", AlreadyDownloadedError{Model: model, Bytes: size}
 	}
 
-	containers, err := snapshotManagedVLLMContainers()
+	containers, err := snapshotManagedContainersFn()
 	if err != nil {
 		return "", fmt.Errorf("failed to verify download containers before downloading model: %v", err)
 	}
@@ -485,6 +523,14 @@ func DownloadModel(model string, hfCache string, hfToken string) (string, error)
 
 		logDockerAPI("container start", created.ID)
 		if _, err := cli.ContainerStart(ctx, created.ID, dockerclient.ContainerStartOptions{}); err != nil {
+			// Remove the never-started container: left in "created" it
+			// would block download, start and delete of this model.
+			logDockerAPI("container remove", created.ID, "force=true")
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), execTimeoutShort)
+			defer cancel()
+			if _, removeErr := cli.ContainerRemove(cleanupCtx, created.ID, dockerclient.ContainerRemoveOptions{Force: true}); removeErr != nil {
+				return fmt.Errorf("%v (cleanup of %s failed: %v)", err, created.ID, removeErr)
+			}
 			return err
 		}
 		containerID = created.ID

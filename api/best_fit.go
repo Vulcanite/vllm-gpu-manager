@@ -145,7 +145,7 @@ func (r *BestFitRequest) validate() error {
 	}
 	// Match launch normalization, including whitespace and empty/zero values.
 	cpuOffloadGB, err := normalizeCPUOffloadGB(r.Constraints.CPUOffloadGB)
-	if err != nil || cpuOffloadGB > 1048576 {
+	if err != nil || cpuOffloadGB > maxCPUOffloadGB {
 		return validationError("invalid CPU offload constraint")
 	}
 	r.Constraints.CPUOffloadGB = strconv.Itoa(cpuOffloadGB)
@@ -189,7 +189,7 @@ func CalculateBestFit(hfCache string, req BestFitRequest) (BestFitResponse, erro
 	}
 	gpus, err := getGPUInfo()
 	if err != nil {
-		return BestFitResponse{}, fmt.Errorf("Best fit GPU snapshot failed: %w", err)
+		return BestFitResponse{}, fmt.Errorf("best fit GPU snapshot failed: %w", err)
 	}
 	if len(gpus) == 0 {
 		result.Status = "cannot_fit"
@@ -198,7 +198,7 @@ func CalculateBestFit(hfCache string, req BestFitRequest) (BestFitResponse, erro
 	}
 	containers, err := snapshotManagedContainersFn()
 	if err != nil {
-		return BestFitResponse{}, fmt.Errorf("Best fit allocation snapshot failed: %w", err)
+		return BestFitResponse{}, fmt.Errorf("best fit allocation snapshot failed: %w", err)
 	}
 	// Server and download containers both carry a model label. Use the cache
 	// helper's filtered download list rather than treating every running server
@@ -232,15 +232,30 @@ func unsupportedBestFitConstraints(c BestFitConstraints) string {
 // These conservative policy constants require hardware calibration, not claims
 // of universal accuracy.
 func bestFitReserves(g GPUInfo) (runtime, host uint64) {
-	return max(bytesPerGiB, g.MemoryTotal/20), max(bytesPerGiB/4, (g.MemoryTotal/100)*3)
+	return max(bytesPerGiB, g.MemoryTotal/20), max(bytesPerGiB/4, uint64(float64(g.MemoryTotal)*bestFitHostReserveFraction))
+}
+
+// bestFitHostReserveFraction is the share of each GPU kept outside vLLM. The
+// combined gpu_memory_utilization of containers sharing a GPU may not exceed
+// 1 - bestFitHostReserveFraction, in Best fit and in launch preflight alike.
+const bestFitHostReserveFraction = 0.03
+
+// maxCombinedGPUUtilization is the most utilization all servers on one GPU
+// may claim together.
+const maxCombinedGPUUtilization = 1 - bestFitHostReserveFraction
+
+// occupiesGPUs reports whether a server container in this state holds its
+// GPUs' memory (or will again without a new launch preflight).
+func occupiesGPUs(state string) bool {
+	return strings.EqualFold(state, "running") || strings.EqualFold(state, "restarting") || strings.EqualFold(state, "paused")
 }
 
 func evaluateBestFitPlacement(m sizingModel, gpus []GPUInfo, tokens int, util float64) ([]BestFitGPUResource, error) {
 	if len(gpus) == 0 {
 		return nil, validationError("no GPUs selected")
 	}
-	if m.AttentionHeads%len(gpus) != 0 || m.KV.KeyValueHeads%len(gpus) != 0 {
-		return nil, validationError("attention/KV heads are not divisible by the GPU count")
+	if err := m.KV.tpHeadsCompatible(m.AttentionHeads, len(gpus)); err != nil {
+		return nil, err
 	}
 	rounded := ((tokens + 15) / 16) * 16
 	requirement, err := modelMemoryRequirement(m.Weights, m.KV, len(gpus), rounded, 0)
@@ -273,7 +288,7 @@ func evaluateBestFitPlacement(m sizingModel, gpus []GPUInfo, tokens int, util fl
 func bestFitCommitted(gpus []GPUInfo, active []ActiveModel) map[int]float64 {
 	committed := map[int]float64{}
 	for _, m := range active {
-		if !strings.EqualFold(m.State, "running") && !strings.EqualFold(m.State, "restarting") && !strings.EqualFold(m.State, "paused") {
+		if !occupiesGPUs(m.State) {
 			continue
 		}
 		util, err := parseGPUMemoryUtilization(m.MemUtil)
@@ -312,7 +327,7 @@ func bestFitPlacements(req BestFitRequest, gpus []GPUInfo, committed map[int]flo
 		if g.MemoryFree <= host || g.MemoryTotal == 0 {
 			return 0
 		}
-		return math.Max(0, math.Min(.9, math.Min(1-committed[g.ID], float64(g.MemoryFree-host)/float64(g.MemoryTotal))))
+		return math.Max(0, math.Min(.9, math.Min(maxCombinedGPUUtilization-committed[g.ID], float64(g.MemoryFree-host)/float64(g.MemoryTotal))))
 	}
 	sort.Slice(sorted, func(i, j int) bool {
 		a, b := capacity(sorted[i]), capacity(sorted[j])
@@ -355,7 +370,26 @@ func bestFitPlacements(req BestFitRequest, gpus []GPUInfo, committed map[int]flo
 	return placements
 }
 
+// planBestFit sizes placements only on GPUs whose memory nvidia-smi reported;
+// GPUs with unknown memory are left out and named in a warning.
 func planBestFit(req BestFitRequest, m sizingModel, gpus []GPUInfo, active []ActiveModel) BestFitResponse {
+	known := make([]GPUInfo, 0, len(gpus))
+	var unknownIDs []string
+	for _, g := range gpus {
+		if g.MemoryUnknown {
+			unknownIDs = append(unknownIDs, strconv.Itoa(g.ID))
+			continue
+		}
+		known = append(known, g)
+	}
+	result := planBestFitKnownMemory(req, m, known, gpus, active)
+	if len(unknownIDs) > 0 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("GPU %s reports memory as unknown and was left out of sizing.", strings.Join(unknownIDs, ", ")))
+	}
+	return result
+}
+
+func planBestFitKnownMemory(req BestFitRequest, m sizingModel, gpus []GPUInfo, allGPUs []GPUInfo, active []ActiveModel) BestFitResponse {
 	result := bestFitBase(req)
 	result.Targets.ModelContextLimit = m.KV.DefaultMaxModelLen
 	if why := unsupportedBestFitConstraints(req.Constraints); why != "" {
@@ -377,7 +411,7 @@ func planBestFit(req BestFitRequest, m sizingModel, gpus []GPUInfo, active []Act
 		result.Reasons = []string{"Expected concurrency exceeds Max Num Seqs. Adjust that scheduler limit explicitly first."}
 		return result
 	}
-	committed := bestFitCommitted(gpus, active)
+	committed := bestFitCommitted(allGPUs, active)
 	placements := bestFitPlacements(req, gpus, committed)
 	if len(placements) == 0 {
 		result.Status = "cannot_fit"
@@ -439,7 +473,7 @@ func planBestFit(req BestFitRequest, m sizingModel, gpus []GPUInfo, active []Act
 				util := float64(percent) / 100
 				allowed := true
 				for _, g := range placement {
-					if util+committed[g.ID] > 1+1e-9 {
+					if util+committed[g.ID] > maxCombinedGPUUtilization+1e-9 {
 						allowed = false
 					}
 				}

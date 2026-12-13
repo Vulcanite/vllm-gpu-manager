@@ -58,7 +58,7 @@ vllm-manager model start Qwen/Qwen2.5-Coder-7B-Instruct \
   --port 8000 --gpus 1 --mem-util 0.85 --max-len 32768
 ```
 
-Before starting the container it checks that the port is free, that the weights plus the KV cache for 32,768 tokens fit in 85% of GPU 0, and that GPU 0 is not already promised to other containers. CLI launches listen on `server_bind_ip` (default `0.0.0.0`) and are called directly:
+Before starting the container it checks that the port is free, that the weights plus the KV cache for 32,768 tokens fit in 85% of GPU 0, and that GPU 0 is not already promised to other containers. CLI launches listen on `server_bind_ip` (default `127.0.0.1`) and are called directly:
 
 ```bash
 curl http://localhost:8000/v1/chat/completions \

@@ -161,8 +161,7 @@ func handleV1Models(w http.ResponseWriter, table map[string]int) {
 	if models == nil {
 		models = []ModelData{}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, map[string]interface{}{
 		"object": "list",
 		"data":   models,
 	})
@@ -215,30 +214,35 @@ func ensureCerts(certFile, keyFile string) error {
 		return err
 	}
 
-	certOut, err := os.Create(certFile)
-	if err != nil {
-		return err
-	}
-	pem.Encode(certOut, &pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
-	certOut.Close()
 	// Certificate is public; 0644 is appropriate.
-	if err := os.Chmod(certFile, 0644); err != nil {
+	if err := writePEMFile(certFile, &pem.Block{Type: "CERTIFICATE", Bytes: derBytes}, 0o644); err != nil {
 		return err
 	}
-
-	keyOut, err := os.Create(keyFile)
-	if err != nil {
-		return err
-	}
-	pem.Encode(keyOut, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)})
-	keyOut.Close()
-	// Private key must never be world-readable; tighten to 0600 even if umask
-	// produced a more permissive default.
-	if err := os.Chmod(keyFile, 0600); err != nil {
+	// The private key is created 0600, so it is never readable by others,
+	// not even briefly before a chmod.
+	if err := writePEMFile(keyFile, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)}, 0o600); err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// writePEMFile writes one PEM block to path with the given mode, creating the
+// file with that mode and tightening an existing file to it.
+func writePEMFile(path string, block *pem.Block, mode os.FileMode) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	if err := f.Chmod(mode); err != nil {
+		return err
+	}
+	return pem.Encode(f, block)
 }
 
 // readCertSubject returns the Organization of the first CERTIFICATE PEM block

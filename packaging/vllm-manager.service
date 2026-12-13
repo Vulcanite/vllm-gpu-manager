@@ -16,6 +16,18 @@ Restart=on-failure
 RestartSec=5s
 UMask=0027
 NoNewPrivileges=true
+# Filesystem hardening. The dashboard writes only its state directory
+# (settings, audit log, certificates, monitoring targets and the default
+# Hugging Face cache); model downloads and cache deletion run inside Docker
+# containers, which these settings do not restrict. Docker group membership
+# still grants root-equivalent access, so this limits accidents more than
+# attacks. A Hugging Face cache outside /var/lib/vllm-manager must be made
+# writable with a drop-in: `systemctl edit vllm-manager`, then
+# [Service] ReadWritePaths=/path/to/cache
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vllm-manager
+ProtectHome=read-only
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target

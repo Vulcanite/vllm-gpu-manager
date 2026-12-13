@@ -60,7 +60,7 @@ done
 "${SUDO[@]}" install -d -o vllm-manager -g vllm-manager -m 0750 \
   "$STATE_DIR" "$STATE_DIR/monitoring" "$STATE_DIR/.cache" "$STATE_DIR/.cache/huggingface"
 if [ ! -e "$STATE_DIR/settings.json" ]; then
-  printf '%s\n' '{"hf_cache":"/var/lib/vllm-manager/.cache/huggingface","vllm_image":"vllm/vllm-openai:v0.23.0","server_bind_ip":"0.0.0.0","routing_table":{}}' > "$BUILD_DIR/settings.json"
+  printf '%s\n' '{"hf_cache":"/var/lib/vllm-manager/.cache/huggingface","vllm_image":"vllm/vllm-openai:v0.23.0","server_bind_ip":"127.0.0.1","routing_table":{}}' > "$BUILD_DIR/settings.json"
   "${SUDO[@]}" install -o vllm-manager -g vllm-manager -m 0600 "$BUILD_DIR/settings.json" "$STATE_DIR/settings.json"
 fi
 "${SUDO[@]}" install -o root -g root -m 0755 "$BUILD_DIR/vllm-manager" "$INSTALL_BIN"

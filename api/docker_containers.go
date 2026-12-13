@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"sort"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -263,10 +265,13 @@ func buildActiveModel(vc managedVLLMContainer) (ActiveModel, bool) {
 		model.Model = vc.labels[containerModelLabel]
 	}
 
+	var env []string
+	if metadata.Config != nil {
+		env = metadata.Config.Env
+	}
+	model.APIKey = apiKeyFromContainer(env, args)
+
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--api-key" && i+1 < len(args) {
-			model.APIKey = args[i+1]
-		}
 		if hasLaunchSpec {
 			continue
 		}
@@ -526,7 +531,10 @@ func GetManagedModelByContainerID(containerID string) (ActiveModel, bool, error)
 	if err != nil {
 		return ActiveModel{}, false, err
 	}
-	vc, found := findManagedContainer(containers, containerID)
+	vc, found, err := findManagedContainer(containers, containerID)
+	if err != nil {
+		return ActiveModel{}, false, err
+	}
 	if !found {
 		return ActiveModel{}, false, nil
 	}
@@ -534,15 +542,38 @@ func GetManagedModelByContainerID(containerID string) (ActiveModel, bool, error)
 	return model, ok, nil
 }
 
-// findManagedContainer locates a container in a snapshot by full ID, ID
-// prefix, or name.
-func findManagedContainer(containers []managedVLLMContainer, containerID string) (managedVLLMContainer, bool) {
+// minContainerIDPrefix is the shortest ID prefix findManagedContainer
+// accepts (Docker's own short IDs are 12 characters).
+const minContainerIDPrefix = 12
+
+// findManagedContainer locates a container in a snapshot. An exact name or
+// full ID wins; otherwise a unique ID prefix of at least 12 characters
+// matches. Empty input never matches, and a prefix that matches more than one
+// container is an error.
+func findManagedContainer(containers []managedVLLMContainer, containerID string) (managedVLLMContainer, bool, error) {
+	if containerID == "" {
+		return managedVLLMContainer{}, false, nil
+	}
 	for _, vc := range containers {
-		if vc.id == containerID || strings.HasPrefix(vc.id, containerID) || vc.name == containerID {
-			return vc, true
+		if vc.id == containerID || vc.name == containerID {
+			return vc, true, nil
 		}
 	}
-	return managedVLLMContainer{}, false
+	if len(containerID) < minContainerIDPrefix {
+		return managedVLLMContainer{}, false, nil
+	}
+	var match managedVLLMContainer
+	matches := 0
+	for _, vc := range containers {
+		if strings.HasPrefix(vc.id, containerID) {
+			match = vc
+			matches++
+		}
+	}
+	if matches > 1 {
+		return managedVLLMContainer{}, false, validationError("ambiguous container id %q matches %d containers", containerID, matches)
+	}
+	return match, matches == 1, nil
 }
 
 func GetActiveModels(vllmAPIKey, hfCache string) ([]ActiveModel, error) {
@@ -623,14 +654,14 @@ func healthCheckActiveModels(models []ActiveModel, fallbackAPIKey string) {
 		if effectiveKey == "" {
 			effectiveKey = fallbackAPIKey
 		}
-		go func(index int, containerID string, port string, currentMaxLen string, apiKey string) {
+		go func(index int, containerID string, bindIP string, port string, currentMaxLen string, apiKey string) {
 			result := activeModelHealthResult{index: index}
-			result.ready, result.maxLen = activeModelHealthProbe(containerID, port, currentMaxLen, apiKey)
+			result.ready, result.maxLen = activeModelHealthProbe(containerID, bindIP, port, currentMaxLen, apiKey)
 			select {
 			case results <- result:
 			default:
 			}
-		}(i, models[i].ContainerID, models[i].Port, models[i].MaxLen, effectiveKey)
+		}(i, models[i].ContainerID, models[i].BindIP, models[i].Port, models[i].MaxLen, effectiveKey)
 		launched++
 	}
 
@@ -643,23 +674,90 @@ func healthCheckActiveModels(models []ActiveModel, fallbackAPIKey string) {
 	}
 }
 
-func dockerActiveModelHealthProbe(containerID string, port string, currentMaxLen string, apiKey string) (bool, string) {
+// probeHostForBindIP returns the address the manager should dial to reach a
+// container port published on bindIP, or "" when it isn't published on the
+// host.
+func probeHostForBindIP(bindIP string) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(bindIP))
+	if err != nil {
+		return ""
+	}
+	if addr.IsUnspecified() {
+		if addr.Is6() {
+			return "::1"
+		}
+		return "127.0.0.1"
+	}
+	return addr.String()
+}
+
+type modelsResponse struct {
+	Data []struct {
+		MaxModelLen int `json:"max_model_len"`
+	} `json:"data"`
+}
+
+func maxLenFromModelsBody(body []byte) string {
+	var resp modelsResponse
+	if err := json.Unmarshal(body, &resp); err == nil && len(resp.Data) > 0 {
+		return strconv.Itoa(resp.Data[0].MaxModelLen)
+	}
+	return ""
+}
+
+// dockerActiveModelHealthProbe checks /v1/models. When the port is published
+// on the host it probes over HTTP from the manager process; otherwise it
+// falls back to `docker exec curl`, passing the Authorization header on stdin
+// (`-H @-`) so the key never appears in a process argv.
+func dockerActiveModelHealthProbe(containerID string, bindIP string, port string, currentMaxLen string, apiKey string) (bool, string) {
+	if host := probeHostForBindIP(bindIP); host != "" {
+		return httpActiveModelHealthProbe(host, port, currentMaxLen, apiKey)
+	}
+	return execActiveModelHealthProbe(containerID, port, currentMaxLen, apiKey)
+}
+
+func httpActiveModelHealthProbe(host string, port string, currentMaxLen string, apiKey string) (bool, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/v1/models", nil)
+	if err != nil {
+		return false, ""
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false, ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, ""
+	}
+	if currentMaxLen != "default" {
+		return true, ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return true, ""
+	}
+	return true, maxLenFromModelsBody(body)
+}
+
+func execActiveModelHealthProbe(containerID string, port string, currentMaxLen string, apiKey string) (bool, string) {
 	ready := false
 	maxLen := ""
 	_ = withDockerClient(modelHealthCheckTimeout, func(dCtx context.Context, cli *dockerclient.Client) error {
-		curlArgs := []string{
-			"curl", "-sf",
-			"--max-time", "4",
-			"-o", "/dev/null",
-			"-w", "%{http_code}",
-		}
+		// One request: body to stdout, then the status code on its own line.
+		curlArgs := []string{"curl", "-s", "--max-time", "4", "-w", "\n%{http_code}"}
 		if apiKey != "" {
-			curlArgs = append(curlArgs, "-H", "Authorization: Bearer "+apiKey)
+			curlArgs = append(curlArgs, "-H", "@-")
 		}
 		curlArgs = append(curlArgs, fmt.Sprintf("http://127.0.0.1:%s/v1/models", port))
 
 		execCreate, err := cli.ExecCreate(dCtx, containerID, dockerclient.ExecCreateOptions{
 			Cmd:          curlArgs,
+			AttachStdin:  apiKey != "",
 			AttachStdout: true,
 			AttachStderr: false,
 		})
@@ -672,50 +770,28 @@ func dockerActiveModelHealthProbe(containerID string, port string, currentMaxLen
 			return err
 		}
 		defer attach.Close()
+		if apiKey != "" {
+			if _, err := io.WriteString(attach.Conn, "Authorization: Bearer "+apiKey+"\n"); err != nil {
+				return err
+			}
+			if err := attach.CloseWrite(); err != nil {
+				return err
+			}
+		}
 
 		var stdoutBuf bytes.Buffer
 		if _, err := stdcopy.StdCopy(&stdoutBuf, io.Discard, attach.Reader); err != nil {
 			return err
 		}
-		attach.Close()
-
-		statusCode := strings.TrimSpace(stdoutBuf.String())
-		ready = statusCode == "200"
-
+		out := strings.TrimRight(stdoutBuf.String(), "\n")
+		idx := strings.LastIndex(out, "\n")
+		body, status := "", out
+		if idx >= 0 {
+			body, status = out[:idx], out[idx+1:]
+		}
+		ready = strings.TrimSpace(status) == "200"
 		if ready && currentMaxLen == "default" {
-			var bodyBuf bytes.Buffer
-			curlFull := append([]string{
-				"curl", "-sf",
-				"--max-time", "4",
-			}, func() []string {
-				if apiKey != "" {
-					return []string{"-H", "Authorization: Bearer " + apiKey}
-				}
-				return nil
-			}()...)
-			curlFull = append(curlFull, fmt.Sprintf("http://127.0.0.1:%s/v1/models", port))
-
-			execBody, err := cli.ExecCreate(dCtx, containerID, dockerclient.ExecCreateOptions{
-				Cmd:          curlFull,
-				AttachStdout: true,
-				AttachStderr: false,
-			})
-			if err == nil {
-				attachBody, err := cli.ExecAttach(dCtx, execBody.ID, dockerclient.ExecAttachOptions{})
-				if err == nil {
-					defer attachBody.Close()
-					if _, err := stdcopy.StdCopy(&bodyBuf, io.Discard, attachBody.Reader); err == nil {
-						var modelResp struct {
-							Data []struct {
-								MaxModelLen int `json:"max_model_len"`
-							} `json:"data"`
-						}
-						if err := json.NewDecoder(&bodyBuf).Decode(&modelResp); err == nil && len(modelResp.Data) > 0 {
-							maxLen = strconv.Itoa(modelResp.Data[0].MaxModelLen)
-						}
-					}
-				}
-			}
+			maxLen = maxLenFromModelsBody([]byte(body))
 		}
 		return nil
 	})
@@ -733,7 +809,7 @@ func GetVLLMContainerNames() ([]string, error) {
 func normalizeHostBindIP(hostBindIP string) (netip.Addr, error) {
 	hostBindIP = strings.TrimSpace(hostBindIP)
 	if hostBindIP == "" {
-		hostBindIP = "0.0.0.0"
+		hostBindIP = "127.0.0.1"
 	}
 	return ValidateLocalBindIP(hostBindIP)
 }
@@ -882,7 +958,10 @@ func normalizeParallelismMode(mode string, gpus int) (string, error) {
 	return mode, nil
 }
 
-func buildVLLMServeArgs(spec LaunchSpec, apiKey string) []string {
+// buildVLLMServeArgs builds the vLLM command line. The API key is never part
+// of it: it is passed as VLLM_API_KEY in the container environment (see
+// vllmAPIKeyEnv) so it doesn't show up in host `ps` output.
+func buildVLLMServeArgs(spec LaunchSpec) []string {
 	cmd := []string{
 		"--model", spec.Model,
 		"--host", "0.0.0.0",
@@ -945,10 +1024,39 @@ func buildVLLMServeArgs(spec LaunchSpec, apiKey string) []string {
 		cmd = append(cmd, "--speculative-config", spec.SpeculativeConfig)
 	}
 	cmd = append(cmd, spec.ExtraVLLMArgs...)
-	if apiKey != "" {
-		cmd = append(cmd, "--api-key", apiKey)
-	}
 	return cmd
+}
+
+// vllmAPIKeyEnvName is read by vLLM's OpenAI server when --api-key is absent
+// (vllm/entrypoints/openai/api_server.py, v0.23.0).
+const vllmAPIKeyEnvName = "VLLM_API_KEY" //nolint:gosec // G101: an env var name, not a credential
+
+// vllmAPIKeyEnv returns the container env entry carrying the API key, or nil.
+func vllmAPIKeyEnv(apiKey string) []string {
+	if apiKey == "" {
+		return nil
+	}
+	return []string{vllmAPIKeyEnvName + "=" + apiKey}
+}
+
+// apiKeyFromContainer recovers a server container's API key: from
+// VLLM_API_KEY in its env, or from --api-key in its command for containers
+// created by older versions.
+func apiKeyFromContainer(env []string, args []string) string {
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, vllmAPIKeyEnvName+"="); ok && value != "" {
+			return value
+		}
+	}
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--api-key" && i+1 < len(args) {
+			return args[i+1]
+		}
+		if value, ok := strings.CutPrefix(args[i], "--api-key="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 func normalizeTokenizerMode(mode string) (string, error) {
@@ -1145,6 +1253,13 @@ func StartModel(cfg LaunchConfig) error {
 	containerExposure, err = normalizeContainerExposure(containerExposure)
 	if err != nil {
 		return err
+	}
+
+	// Pull the image (which can take many minutes) before taking launchMu,
+	// so a slow pull neither blocks other launches nor eats the container
+	// start timeout.
+	if err := ensureVLLMImageFn(); err != nil {
+		return fmt.Errorf("failed to ensure vLLM image %s: %v", VLLMImage, err)
 	}
 
 	launchMu.Lock()
@@ -1364,9 +1479,29 @@ func StartModel(cfg LaunchConfig) error {
 	})
 }
 
-func startManagedServerContainer(args startManagedServerArgs) error {
-	env := []string{"HF_HOME=/hf_cache"}
+// serverShmSizeBytes sizes /dev/shm for serving containers instead of
+// sharing the host IPC namespace. vLLM's multi-GPU docs use --shm-size=16G.
+const serverShmSizeBytes = 16 << 30
 
+// serverCacheBind mounts the HF cache read-only when HF_HUB_OFFLINE is set:
+// with every file cached, vLLM (v0.23.0) and huggingface_hub only read it
+// (the weight-loading file lock goes to the temp dir). Online, vLLM may
+// download missing files at start, so the mount stays read-write.
+func serverCacheBind(hfCache string, hfHubOffline bool) string {
+	if hfHubOffline {
+		return fmt.Sprintf("%s:/hf_cache:ro", hfCache)
+	}
+	return fmt.Sprintf("%s:/hf_cache", hfCache)
+}
+
+// serverContainerEnv is the environment for a serving container. With a
+// read-only cache, transformers' dynamic-module cache (used by
+// trust_remote_code models, default $HF_HOME/modules) moves to /tmp.
+func serverContainerEnv(args startManagedServerArgs) []string {
+	env := []string{"HF_HOME=/hf_cache"}
+	if args.hfHubOffline {
+		env = append(env, "HF_MODULES_CACHE=/tmp/hf_modules")
+	}
 	if args.hfToken != "" {
 		env = append(env, fmt.Sprintf("HF_TOKEN=%s", args.hfToken))
 	}
@@ -1376,15 +1511,41 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 	if args.hfHubOffline {
 		env = append(env, "HF_HUB_OFFLINE=1")
 	}
+	return append(env, vllmAPIKeyEnv(args.effectiveAPIKey)...)
+}
 
-	// Warn if the configured image is not present locally.
-	checkVLLMImageExists()
+// imagePullTimeout bounds a vLLM image pull, which runs outside launchMu.
+const imagePullTimeout = 30 * time.Minute
 
-	cmd := buildVLLMServeArgs(args.launchSpec, args.effectiveAPIKey)
+// ensureVLLMImageFn pulls the configured vLLM image if it isn't local. A
+// package var so tests can stub it.
+var ensureVLLMImageFn = func() error {
+	return withDockerClient(imagePullTimeout, func(ctx context.Context, cli *dockerclient.Client) error {
+		return ensureDockerImage(ctx, cli, VLLMImage)
+	})
+}
+
+// requireLocalImage fails fast when the image isn't present; under launchMu
+// the image must already have been pulled by ensureVLLMImageFn.
+func requireLocalImage(ctx context.Context, cli *dockerclient.Client, imageName string) error {
+	logDockerAPI("image inspect", imageName)
+	if _, err := cli.ImageInspect(ctx, imageName); err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return fmt.Errorf("image %s is not available locally; it must be pulled before launch", imageName)
+		}
+		return err
+	}
+	return nil
+}
+
+func startManagedServerContainer(args startManagedServerArgs) error {
+	env := serverContainerEnv(args)
+
+	cmd := buildVLLMServeArgs(args.launchSpec)
 
 	return withDockerClient(execTimeoutStart, func(ctx context.Context, cli *dockerclient.Client) error {
-		if err := ensureDockerImage(ctx, cli, VLLMImage); err != nil {
-			return fmt.Errorf("failed to ensure vLLM image: %v", err)
+		if err := requireLocalImage(ctx, cli, VLLMImage); err != nil {
+			return err
 		}
 
 		portStr := strconv.Itoa(args.port)
@@ -1392,12 +1553,12 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 		logArgs := []string{
 			args.containerName,
 			"image=" + VLLMImage,
-			"ipc=host",
+			"shm-size=16g",
 			"runtime=nvidia",
 			"gpus=" + args.gpuFlag,
 			"ports=" + args.hostBindAddr.String() + ":" + portStr + ":" + portStr,
 			"network=bridge",
-			"bind=" + fmt.Sprintf("%s:/hf_cache", args.hfCache),
+			"bind=" + serverCacheBind(args.hfCache, args.hfHubOffline),
 			"cmd=" + strings.Join(cmd, " "),
 		}
 		if len(ulimits) > 0 {
@@ -1431,11 +1592,11 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 				ExposedPorts: exposedPorts,
 			},
 			HostConfig: &container.HostConfig{
-				IpcMode:      container.IPCModeHost,
+				ShmSize:      serverShmSizeBytes,
 				Runtime:      "nvidia",
 				NetworkMode:  networkMode,
 				PortBindings: portBinding,
-				Binds:        []string{fmt.Sprintf("%s:/hf_cache", args.hfCache)},
+				Binds:        []string{serverCacheBind(args.hfCache, args.hfHubOffline)},
 				Resources: container.Resources{
 					DeviceRequests: []container.DeviceRequest{dockerDeviceRequest(args.gpuFlag)},
 					Ulimits:        ulimits,
@@ -1546,7 +1707,10 @@ func RestartModel(containerID string) error {
 	if err != nil {
 		return fmt.Errorf("failed to inspect existing containers before restarting %s: %v", containerID, err)
 	}
-	target, ok := findManagedContainer(snapshot, containerID)
+	target, ok, err := findManagedContainer(snapshot, containerID)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return validationError("container %s is not managed by vllm-manager", containerID)
 	}

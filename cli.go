@@ -43,8 +43,13 @@ func newCLICommand(out io.Writer, errOut io.Writer) *cobra.Command {
 		SilenceUsage:  true,
 		RunE:          showCommandHelp,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if commandReadsSettings(cmd) {
+				if err := ensureSettingsLoadable(); err != nil {
+					return err
+				}
+			}
 			if commandRequiresOperationalPreflight(cmd) {
-				return operationalPreflight()
+				return commandPreflight(commandNeedsGPU(cmd))
 			}
 			return nil
 		},
@@ -54,10 +59,11 @@ func newCLICommand(out io.Writer, errOut io.Writer) *cobra.Command {
 	cmd.Flags().Bool("dashboard", false, "run the web dashboard")
 	cmd.Flags().String("port", defaultDashboardPort, "dashboard port")
 	cmd.Flags().String("host", "127.0.0.1", "dashboard host bind IP")
-	cmd.Flags().Bool("https", false, "enable HTTPS with local server.crt/server.key")
+	cmd.Flags().Bool("https", false, httpsFlagUsage)
 	cmd.Flags().Bool("no-proxy", false, "disable the /v1/ proxy gateway in dashboard mode")
 	cmd.Flags().Bool("monitoring", false, "sync vLLM Prometheus targets while the dashboard is running")
 	cmd.Flags().String("monitoring-targets-file", defaultMonitoringTargetsPath(), "Prometheus file-SD targets file for vLLM metrics")
+	cmd.Flags().Bool("insecure-no-auth", false, insecureNoAuthFlagUsage)
 	cmd.PersistentFlags().BoolVar(&opts.JSON, "json", false, "print JSON output")
 	cmd.AddCommand(
 		newGPUCommand(opts),
@@ -90,6 +96,22 @@ func newCLICommand(out io.Writer, errOut io.Writer) *cobra.Command {
 		"  vllm-manager --dashboard --port 9090 --monitoring",
 	}, "\n")
 	return cmd
+}
+
+// commandReadsSettings reports whether a CLI command reads settings.json. The
+// root help, version and service-management commands don't, so they keep
+// working while the settings file is broken.
+func commandReadsSettings(cmd *cobra.Command) bool {
+	if !cmd.HasParent() {
+		return false
+	}
+	for c := cmd; c.HasParent(); c = c.Parent() {
+		switch c.Name() {
+		case "version", "service", "help", "completion":
+			return false
+		}
+	}
+	return true
 }
 
 func showCommandHelp(cmd *cobra.Command, _ []string) error {
@@ -447,7 +469,9 @@ func newSettingsSetCommand(opts *cliOptions) *cobra.Command {
 	var hfCache string
 	var hfToken string
 	var clearHFToken bool
+	var hfTokenFile string
 	var vllmAPIKey string
+	var vllmAPIKeyFile string
 	var clearVLLMAPIKey bool
 	var enableCUDACompatibility bool
 	var hfHubOffline bool
@@ -461,6 +485,33 @@ func newSettingsSetCommand(opts *cliOptions) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := guardMutation(force, "settings set"); err != nil {
 				return err
+			}
+			if hfTokenFile == "-" && vllmAPIKeyFile == "-" {
+				return errors.New("settings set can read only one secret from stdin")
+			}
+			if hfTokenFile != "" {
+				if hfToken != "" {
+					return errors.New("settings set cannot use --hf-token and --hf-token-file together")
+				}
+				value, err := readSecretFlagFile(hfTokenFile, cmd.InOrStdin())
+				if err != nil {
+					return fmt.Errorf("--hf-token-file: %w", err)
+				}
+				hfToken = value
+			} else if hfToken != "" {
+				warnSecretOnCommandLine(cmd.ErrOrStderr(), "--hf-token", "--hf-token-file")
+			}
+			if vllmAPIKeyFile != "" {
+				if vllmAPIKey != "" {
+					return errors.New("settings set cannot use --vllm-api-key and --vllm-api-key-file together")
+				}
+				value, err := readSecretFlagFile(vllmAPIKeyFile, cmd.InOrStdin())
+				if err != nil {
+					return fmt.Errorf("--vllm-api-key-file: %w", err)
+				}
+				vllmAPIKey = value
+			} else if vllmAPIKey != "" {
+				warnSecretOnCommandLine(cmd.ErrOrStderr(), "--vllm-api-key", "--vllm-api-key-file")
 			}
 			if clearHFToken && hfToken != "" {
 				return errors.New("settings set cannot use --hf-token and --clear-hf-token together")
@@ -506,9 +557,11 @@ func newSettingsSetCommand(opts *cliOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&hfCache, "hf-cache", "", "Hugging Face home directory")
-	cmd.Flags().StringVar(&hfToken, "hf-token", "", "Hugging Face token")
+	cmd.Flags().StringVar(&hfToken, "hf-token", "", "Hugging Face token (visible in ps; prefer --hf-token-file)")
+	cmd.Flags().StringVar(&hfTokenFile, "hf-token-file", "", "read the Hugging Face token from a file, or - for stdin")
 	cmd.Flags().BoolVar(&clearHFToken, "clear-hf-token", false, "clear stored Hugging Face token")
-	cmd.Flags().StringVar(&vllmAPIKey, "vllm-api-key", "", "vLLM OpenAI-compatible API key")
+	cmd.Flags().StringVar(&vllmAPIKey, "vllm-api-key", "", "vLLM OpenAI-compatible API key (visible in ps; prefer --vllm-api-key-file)")
+	cmd.Flags().StringVar(&vllmAPIKeyFile, "vllm-api-key-file", "", "read the vLLM API key from a file, or - for stdin")
 	cmd.Flags().BoolVar(&clearVLLMAPIKey, "clear-vllm-api-key", false, "clear stored vLLM API key")
 	cmd.Flags().BoolVar(&enableCUDACompatibility, "vllm-cuda-compatibility", false, "set VLLM_ENABLE_CUDA_COMPATIBILITY=1 on new serving containers")
 	cmd.Flags().BoolVar(&hfHubOffline, "hf-hub-offline", false, "set HF_HUB_OFFLINE=1 on new serving containers")
@@ -516,6 +569,30 @@ func newSettingsSetCommand(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&serverBindIP, "server-bind-ip", "", "default host IP for direct vLLM server port binding")
 	cmd.Flags().BoolVar(&force, "force", false, "run the command even if the dashboard is running")
 	return cmd
+}
+
+// readSecretFlagFile reads a secret from path ("-" means stdin), dropping the
+// trailing newline. An empty secret is an error.
+func readSecretFlagFile(path string, stdin io.Reader) (string, error) {
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(io.LimitReader(stdin, 64<<10))
+	} else {
+		data, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return "", err
+	}
+	value := strings.TrimSpace(string(data))
+	if value == "" {
+		return "", errors.New("secret is empty")
+	}
+	return value, nil
+}
+
+func warnSecretOnCommandLine(w io.Writer, flag, fileFlag string) {
+	fmt.Fprintf(w, "warning: %s puts the secret on the command line, where other local users can see it in ps; use %s instead\n", flag, fileFlag)
 }
 
 func cliGPUList(opts cliOptions) error {
@@ -623,7 +700,7 @@ func cliModelInfo(args []string, opts cliOptions) error {
 	}
 	rows := [][]string{{
 		info.Model,
-		api.FormatBytes(uint64(info.SizeBytes)),
+		api.FormatBytes(nonNegativeBytes(info.SizeBytes)),
 		strconv.Itoa(info.Downloads),
 		strconv.Itoa(info.Likes),
 		cacheStatus,
@@ -652,14 +729,20 @@ func cliModelDownload(args []string, opts cliOptions) error {
 }
 
 func newModelDownloadCommand(opts *cliOptions) *cobra.Command {
-	return &cobra.Command{
+	var force bool
+	cmd := &cobra.Command{
 		Use:   "download <model>",
 		Short: "Download a model into the configured cache",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if err := guardMutation(force, "model download"); err != nil {
+				return err
+			}
 			return cliModelDownload(args, *opts)
 		},
 	}
+	cmd.Flags().BoolVar(&force, "force", false, "run the command even if the dashboard is running")
+	return cmd
 }
 
 func cliModelProgress(args []string, opts cliOptions) error {
@@ -952,4 +1035,13 @@ func guardMutation(force bool, command string) error {
 		pid = hb.PID
 	}
 	return fmt.Errorf("refused: dashboard is running (pid %d, last heartbeat %s ago). Stop the dashboard or pass --force (command: %s)", pid, age, command)
+}
+
+// nonNegativeBytes converts a byte count reported as int64 (Hugging Face
+// metadata) to uint64, treating a negative or unknown value as zero.
+func nonNegativeBytes(n int64) uint64 {
+	if n < 0 {
+		return 0
+	}
+	return uint64(n)
 }

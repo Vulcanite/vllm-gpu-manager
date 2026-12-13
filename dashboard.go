@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -198,7 +199,7 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 				return
 			}
 
-			if _, err := updateSettings(SettingsUpdate{
+			saved, err := updateSettings(SettingsUpdate{
 				HFCache:                 req.HFCache,
 				HFToken:                 req.HFToken,
 				ClearHFToken:            req.ClearHFToken,
@@ -210,11 +211,14 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 				HFHubOffline:            req.HFHubOffline,
 				VLLMImage:               req.VLLMImage,
 				ServerBindIP:            req.ServerBindIP,
-			}); err != nil {
+			})
+			if err != nil {
 				writeAPIError(w, err)
 				return
 			}
-			writeJSON(w, map[string]string{"status": "success"})
+			// hf_cache is the normalized path that was saved, so the UI can
+			// report it when it differs from what was entered.
+			writeJSON(w, map[string]string{"status": "success", "hf_cache": saved.HFCache})
 			return
 		}
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -853,6 +857,10 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 			return
 		}
 		logs, err := api.GetContainerLogs(containerID)
+		if errors.Is(err, api.ErrContainerNotFound) {
+			writeJSONError(w, http.StatusNotFound, "container not found")
+			return
+		}
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to fetch logs: %v", err))
 			return
@@ -868,6 +876,14 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 		containerID := r.URL.Query().Get("container_id")
 		if containerID == "" {
 			writeJSONError(w, http.StatusBadRequest, "container_id is required")
+			return
+		}
+		if err := api.CheckManagedContainer(r.Context(), containerID); err != nil {
+			if errors.Is(err, api.ErrContainerNotFound) {
+				writeJSONError(w, http.StatusNotFound, "container not found")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to inspect container: %v", err))
 			return
 		}
 
@@ -941,7 +957,7 @@ func registerStaticRoutes(mux *http.ServeMux) {
 
 		f, err := distFS.Open(strings.TrimPrefix(path, "/"))
 		if err == nil {
-			f.Close()
+			_ = f.Close()
 			http.FileServer(http.FS(distFS)).ServeHTTP(w, r)
 			return
 		}
@@ -958,6 +974,9 @@ func registerStaticRoutes(mux *http.ServeMux) {
 }
 
 func runDashboard(opts dashboardOptions) {
+	if err := ensureSettingsLoadable(); err != nil {
+		log.Fatalf("%v", err)
+	}
 	if err := operationalPreflight(); err != nil {
 		log.Fatalf("dashboard prerequisites failed: %v", err)
 	}
@@ -1011,6 +1030,33 @@ func runDashboard(opts dashboardOptions) {
 	}
 	syncMonitoringTargets(opts.Monitoring)
 
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+
+	serve := func() error {
+		if opts.HTTPSEnabled {
+			return server.ListenAndServeTLS(certFile, keyFile)
+		}
+		return server.ListenAndServe()
+	}
+	if err := serveDashboard(server, serve, signals); err != nil {
+		// serveDashboard has already flushed counts and cleared the
+		// heartbeat; exit non-zero only for a real server failure.
+		log.Fatal(err)
+	}
+}
+
+// serveDashboard runs the server with the heartbeat and proxy-count flusher
+// until it fails or a signal arrives. On a signal it cancels the base
+// context of every request (so long-lived log streams return), shuts the
+// server down, and returns nil. The flusher's final flush and the heartbeat
+// clear always run before it returns.
+func serveDashboard(server *http.Server, serve func() error, signals <-chan os.Signal) error {
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
+	server.BaseContext = func(net.Listener) context.Context { return baseCtx }
+
 	heartbeatStop := startHeartbeatRefresher()
 	countFlushStop := startProxyRequestCountFlusher()
 	defer func() {
@@ -1020,31 +1066,23 @@ func runDashboard(opts dashboardOptions) {
 	}()
 
 	errCh := make(chan error, 1)
-	go func() {
-		if opts.HTTPSEnabled {
-			errCh <- server.ListenAndServeTLS(certFile, keyFile)
-			return
-		}
-		errCh <- server.ListenAndServe()
-	}()
-
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(signals)
+	go func() { errCh <- serve() }()
 
 	select {
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
+			return err
 		}
 	case sig := <-signals:
 		log.Printf("Received %s; shutting down dashboard", sig)
+		cancelBase()
 		ctx, cancel := context.WithTimeout(context.Background(), dashboardShutdownTimeout)
 		defer cancel()
 		if err := server.Shutdown(ctx); err != nil {
-			log.Fatalf("failed to shut down dashboard cleanly: %v", err)
+			log.Printf("dashboard did not shut down cleanly: %v", err)
 		}
 	}
+	return nil
 }
 
 func mustParseDashboardPort(port string) int {
@@ -1066,7 +1104,9 @@ func startHeartbeatRefresher() func() {
 	if err := writeHeartbeat(pid, time.Now()); err != nil {
 		log.Printf("[HEARTBEAT] failed to write initial heartbeat: %v", err)
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(heartbeatRefreshInterval)
 		defer ticker.Stop()
 		for {
@@ -1080,7 +1120,8 @@ func startHeartbeatRefresher() func() {
 			}
 		}
 	}()
-	return func() { close(stop) }
+	// Wait for the goroutine so no refresh can land after clearHeartbeat.
+	return func() { close(stop); <-done }
 }
 
 // checkDashboardExposure refuses to expose an unauthenticated dashboard beyond

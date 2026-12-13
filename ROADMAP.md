@@ -1,6 +1,6 @@
 # Roadmap
 
-Growth work for after v1.1.0. These items are intentionally not in this release: the current binary is a single-host Docker launcher, and each of these expands that job without changing the existing fail-closed launch path.
+Growth work for after v1.2.0. These items are intentionally not in this release: the current binary is a single-host Docker launcher, and each of these expands that job without changing the existing fail-closed launch path.
 
 ## Placement refinements
 

@@ -1,12 +1,13 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+
+# Build from the repository root wherever this script is called from.
+cd "$(dirname "$0")"
 
 echo "Building React Frontend..."
-cd frontend
-rm -rf dist
-npm ci
-npm run build
-cd ..
+rm -rf frontend/dist
+npm --prefix frontend ci
+npm --prefix frontend run build
 
 echo "Running Golang Tests..."
 go test ./...

@@ -73,6 +73,7 @@ func TestBestFitEndpointRequiresAuthentication(t *testing.T) {
 	mux, _ := newDashboardMuxWithOptions(dashboardOptions{})
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "http://localhost/api/models/best-fit", strings.NewReader(`{}`))
+	r.Header.Set("Origin", "http://localhost")
 	mux.ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("unprotected endpoint: %d %s", w.Code, w.Body)

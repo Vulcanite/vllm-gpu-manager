@@ -1,13 +1,18 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -101,7 +106,18 @@ var (
 	settingsCacheMu     sync.RWMutex
 	settingsCache       Settings
 	settingsCacheLoaded bool
+	// settingsLoadErr records why the settings file on disk could not be read
+	// or parsed. While it is set, saveSettingsLocked refuses to write so a
+	// transient permission problem or a typo in settings.json can never be
+	// "repaired" by overwriting the user's secrets and routes with defaults.
+	settingsLoadErr error
 )
+
+// defaultServerBindIP is where model containers publish their port when no
+// server_bind_ip is configured. Loopback, because with no vLLM API key (the
+// default) a LAN-reachable model server is unauthenticated. Existing settings
+// files keep whatever they already contain.
+const defaultServerBindIP = "127.0.0.1"
 
 func defaultSettings() Settings {
 	home, err := os.UserHomeDir()
@@ -109,7 +125,7 @@ func defaultSettings() Settings {
 	if err == nil {
 		defaultCache = home + "/.cache/huggingface"
 	}
-	return Settings{HFCache: defaultCache, ServerBindIP: "0.0.0.0", RoutingTable: make(map[string]int)}
+	return Settings{HFCache: defaultCache, ServerBindIP: defaultServerBindIP, RoutingTable: make(map[string]int)}
 }
 
 func cloneRoutingTable(table map[string]int) map[string]int {
@@ -172,38 +188,72 @@ func normalizeSettings(s Settings) Settings {
 		s.VLLMImage = api.DefaultVLLMImage
 	}
 	if strings.TrimSpace(s.ServerBindIP) == "" {
-		s.ServerBindIP = "0.0.0.0"
+		s.ServerBindIP = defaultServerBindIP
 	}
 	api.VLLMImage = s.VLLMImage
 	return s
 }
 
-func loadSettingsFromDisk() Settings {
+// loadSettingsFromDisk reads and parses settings.json. A missing file yields
+// normalized defaults and no error; any other read error or a parse error is
+// returned so callers never mistake an unreadable file for an empty one.
+func loadSettingsFromDisk() (Settings, error) {
 	s := defaultSettings()
 	path := settingsFilePath()
 	data, err := os.ReadFile(path)
-	if err == nil {
-		if err := json.Unmarshal(data, &s); err != nil {
-			log.Printf("[SETTINGS] warning: failed to parse %s: %v", path, err)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return normalizeSettings(s), nil
 		}
+		return normalizeSettings(defaultSettings()), fmt.Errorf("read %s: %w", path, err)
 	}
-	return normalizeSettings(s)
+	if err := json.Unmarshal(data, &s); err != nil {
+		return normalizeSettings(defaultSettings()), fmt.Errorf("parse %s: %w", path, err)
+	}
+	return normalizeSettings(s), nil
 }
 
 func loadAndCacheSettingsLocked() {
-	settingsCache = loadSettingsFromDisk()
+	s, err := loadSettingsFromDisk()
+	if err != nil {
+		log.Printf("[SETTINGS] error: %v; settings will not be saved until the file is fixed or moved aside", err)
+	}
+	settingsLoadErr = err
+	settingsCache = s
 	settingsCacheLoaded = true
 	seedMissingProxyRequestCounts(settingsCache.ProxyUsers)
 }
 
 func refreshSettingsCacheFromDiskIfPresentLocked() {
-	if _, err := os.Stat(settingsFilePath()); err == nil {
+	_, err := os.Stat(settingsFilePath())
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		// Present, or not stat-able for a reason other than absence (e.g. an
+		// unreadable directory): reload so the failure is recorded.
 		loadAndCacheSettingsLocked()
 		return
 	}
-	if !settingsCacheLoaded {
+	if !settingsCacheLoaded || settingsLoadErr != nil {
 		loadAndCacheSettingsLocked()
 	}
+}
+
+// settingsLoadError formats a load failure for the user, telling them how to
+// recover.
+func settingsLoadError(err error) error {
+	return fmt.Errorf("settings file %s could not be loaded: %w; fix its contents or permissions, or move it aside to start from defaults", settingsFilePath(), err)
+}
+
+// ensureSettingsLoadable loads settings from disk once and returns an error if
+// the file exists but cannot be read or parsed. Startup paths call this so the
+// process exits instead of running (and later saving) with defaults.
+func ensureSettingsLoadable() error {
+	settingsCacheMu.Lock()
+	defer settingsCacheMu.Unlock()
+	refreshSettingsCacheFromDiskIfPresentLocked()
+	if settingsLoadErr != nil {
+		return settingsLoadError(settingsLoadErr)
+	}
+	return nil
 }
 
 // getSettings returns a deep copy of the current settings under a read lock so
@@ -235,26 +285,69 @@ func saveSettings(s Settings) error {
 // saveSettingsLocked writes settings to disk atomically and updates the cache.
 // The caller must hold settingsCacheMu.
 func saveSettingsLocked(s Settings) error {
+	path := settingsFilePath()
+	if settingsLoadErr != nil {
+		return fmt.Errorf("refusing to save settings: %s could not be loaded: %w", path, settingsLoadErr)
+	}
 	s = normalizeSettings(s)
 	applyProxyRequestCounts(s.ProxyUsers)
 	data, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
-	path := settingsFilePath()
 	if err := ensureRuntimeDir(path, 0o750); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeFileAtomicPreservingOwner(path, data, 0o600); err != nil {
 		return err
 	}
 	settingsCache = s
 	settingsCacheLoaded = true
+	return nil
+}
+
+// writeFileAtomicPreservingOwner writes data to a temp file next to path,
+// copies the owner of any existing file (so `sudo vllm-manager settings set`
+// doesn't leave a root-owned file the service user can no longer read), syncs
+// and renames it over path.
+func writeFileAtomicPreservingOwner(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".settings-*.json")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(mode); err != nil {
+		return err
+	}
+	if info, err := os.Stat(path); err == nil {
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+			if err := tmp.Chown(int(stat.Uid), int(stat.Gid)); err != nil {
+				if !errors.Is(err, syscall.EPERM) || uint32(os.Geteuid()) != stat.Uid {
+					return fmt.Errorf("preserve owner of %s: %w", path, err)
+				}
+			}
+		}
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	committed = true
 	return nil
 }
 
@@ -310,11 +403,70 @@ func getSettingsStatus() SettingsStatus {
 	}
 }
 
+// protectedHFCacheDirs may not be used as the HF cache: it is bind-mounted
+// into containers (read-write for downloads), and deleting a cached model or
+// uninstalling would act on it.
+var protectedHFCacheDirs = map[string]bool{
+	"/": true, "/etc": true, "/usr": true, "/bin": true, "/sbin": true, "/boot": true,
+	"/proc": true, "/sys": true, "/dev": true, "/var": true, "/root": true, "/home": true,
+}
+
+func validateHFCachePath(path string) error {
+	if !filepath.IsAbs(path) {
+		return newAppError(http.StatusBadRequest, "Cache directory must be an absolute path: %s", path)
+	}
+	clean := filepath.Clean(path)
+	if protectedHFCacheDirs[clean] || (filepath.Dir(clean) == "/" && strings.HasPrefix(filepath.Base(clean), "lib")) {
+		return newAppError(http.StatusBadRequest, "Cache directory %s is a system directory; choose a dedicated folder such as ~/.cache/huggingface", clean)
+	}
+	if filepath.Dir(clean) == "/home" {
+		return newAppError(http.StatusBadRequest, "Cache directory %s is a home directory; choose a dedicated folder inside it", clean)
+	}
+	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == clean {
+		return newAppError(http.StatusBadRequest, "Cache directory %s is a home directory; choose a dedicated folder inside it", clean)
+	}
+	return nil
+}
+
+// dockerHubVLLMTagsURL is the Docker Hub tags endpoint used to check that a
+// configured vllm/vllm-openai tag exists. A package var so tests can stub it.
+var dockerHubVLLMTagsURL = "https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/"
+
+const dockerHubTagCheckTimeout = 5 * time.Second
+
+// checkVLLMImageTagExists returns an error only when Docker Hub positively
+// says the tag doesn't exist (404). Any other outcome (timeout, network error,
+// 5xx, rate limit) means "could not verify" and is not an error.
+func checkVLLMImageTagExists(tag string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), dockerHubTagCheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubVLLMTagsURL+url.PathEscape(tag)+"/", nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return newAppError(http.StatusBadRequest, "Docker image tag %q does not exist on Docker Hub for vllm/vllm-openai", tag)
+	}
+	return nil
+}
+
+// updateSettings validates and applies a settings change in two phases. All
+// slow I/O (Docker Hub, Docker, filesystem) happens first without the settings
+// lock; the change is then applied to a fresh copy read from disk under the
+// lock, so proxy users, keys or routes changed concurrently are not reverted.
 func updateSettings(req SettingsUpdate) (Settings, error) {
-	current := getSettings()
+	// Phase 1: validation and slow I/O, no lock held.
 	hfCache := api.NormalizeHFHome(req.HFCache)
 	if hfCache == "" {
 		return Settings{}, newAppError(http.StatusBadRequest, "Cache directory is required")
+	}
+	if err := validateHFCachePath(hfCache); err != nil {
+		return Settings{}, err
 	}
 	vllmAPIKey, err := normalizeVLLMAPIKey(req.VLLMAPIKey)
 	if err != nil {
@@ -331,16 +483,8 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		}
 		if named.Name() == "docker.io/vllm/vllm-openai" {
 			if tagged, ok := named.(reference.Tagged); ok {
-				tag := tagged.Tag()
-
-				url := fmt.Sprintf("https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/%s/", tag)
-				client := &http.Client{Timeout: 5 * time.Second}
-				resp, err := client.Get(url)
-				if err == nil {
-					defer resp.Body.Close()
-					if resp.StatusCode == http.StatusNotFound {
-						return Settings{}, newAppError(http.StatusBadRequest, "Docker image tag %q does not exist on Docker Hub for vllm/vllm-openai", tag)
-					}
+				if err := checkVLLMImageTagExists(tagged.Tag()); err != nil {
+					return Settings{}, err
 				}
 			}
 		}
@@ -348,7 +492,7 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 	if req.ServerBindIP != nil {
 		bindIP := strings.TrimSpace(*req.ServerBindIP)
 		if bindIP == "" {
-			bindIP = "0.0.0.0"
+			bindIP = defaultServerBindIP
 		}
 		addr, err := api.ValidateLocalBindIP(bindIP)
 		if err != nil {
@@ -371,7 +515,8 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		return Settings{}, newAppError(http.StatusBadRequest, "Cache directory does not exist or is not a folder: %s", hfCache)
 	}
 
-	if hfCache != current.HFCache {
+	before := getSettings()
+	if hfCache != before.HFCache {
 		containerNames, err := api.GetVLLMContainerNames()
 		if err != nil {
 			return Settings{}, newAppError(http.StatusInternalServerError, "failed to inspect vLLM containers: %v", err)
@@ -381,20 +526,18 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		}
 	}
 
-	s := Settings{
-		HFCache:                 hfCache,
-		HFToken:                 current.HFToken,
-		VLLMAPIKey:              current.VLLMAPIKey,
-		InferenceAPIKey:         current.InferenceAPIKey,
-		EnableCUDACompatibility: current.EnableCUDACompatibility,
-		HFHubOffline:            current.HFHubOffline,
-		RoutingTable:            current.RoutingTable,
-		ServerAPIKeys:           current.ServerAPIKeys,
-		ProxyUsers:              current.ProxyUsers,
-		Heartbeat:               current.Heartbeat,
-		VLLMImage:               current.VLLMImage,
-		ServerBindIP:            current.ServerBindIP,
+	// Phase 2: apply to the latest settings under the lock.
+	settingsCacheMu.Lock()
+	defer settingsCacheMu.Unlock()
+	refreshSettingsCacheFromDiskIfPresentLocked()
+	if hfCache != before.HFCache && settingsCache.HFCache != before.HFCache {
+		return Settings{}, newAppError(http.StatusConflict, "settings changed, retry")
 	}
+	// Start from a full copy so fields this request doesn't touch (including
+	// ones added later) are preserved rather than reset to zero values.
+	s := cloneSettings(settingsCache)
+	applyProxyRequestCounts(s.ProxyUsers)
+	s.HFCache = hfCache
 	if req.VLLMImage != nil {
 		s.VLLMImage = *req.VLLMImage
 	}
@@ -423,7 +566,7 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		s.HFHubOffline = *req.HFHubOffline
 	}
 
-	if err := saveSettings(s); err != nil {
+	if err := saveSettingsLocked(s); err != nil {
 		return Settings{}, newAppError(http.StatusInternalServerError, "failed to save settings: %v", err)
 	}
 	return s, nil
@@ -676,7 +819,9 @@ func flushProxyRequestCounts() error {
 
 func startProxyRequestCountFlusher() func() {
 	stop := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(proxyRequestCountFlushInterval)
 		defer ticker.Stop()
 		for {
@@ -693,7 +838,8 @@ func startProxyRequestCountFlusher() func() {
 			}
 		}
 	}()
-	return func() { close(stop) }
+	// Wait for the final flush so callers can rely on it having happened.
+	return func() { close(stop); <-done }
 }
 
 // sortedServerAPIKeyNames returns the keys in deterministic order for
@@ -938,23 +1084,13 @@ func clearHeartbeat() {
 	if !settingsCacheLoaded {
 		return
 	}
+	refreshSettingsCacheFromDiskIfPresentLocked()
 	if settingsCache.Heartbeat == nil {
 		return
 	}
 	settingsCache.Heartbeat = nil
-	data, err := json.Marshal(settingsCache)
-	if err != nil {
-		log.Printf("[SETTINGS] failed to marshal settings while clearing heartbeat: %v", err)
-		return
-	}
-	path := settingsFilePath()
-	if err := ensureRuntimeDir(path, 0o750); err != nil {
-		log.Printf("[SETTINGS] failed to prepare settings directory while clearing heartbeat: %v", err)
-		return
-	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		log.Printf("[SETTINGS] failed to write settings while clearing heartbeat: %v", err)
-		return
+	if err := saveSettingsLocked(settingsCache); err != nil {
+		log.Printf("[SETTINGS] failed to clear heartbeat: %v", err)
 	}
 }
 

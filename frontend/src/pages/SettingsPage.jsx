@@ -30,7 +30,7 @@ export const SettingsPage = ({ fetchData, notify, proxyEnabled = false }) => {
   const [enableCUDACompatibility, setEnableCUDACompatibility] = useState(false);
   const [hfHubOffline, setHFHubOffline] = useState(false);
   const [vllmImage, setVllmImage] = useState('');
-  const [serverBindIP, setServerBindIP] = useState('0.0.0.0');
+  const [serverBindIP, setServerBindIP] = useState('127.0.0.1');
   const [diskData, setDiskData] = useState(null);
   const [ramData, setRamData] = useState(null);
   const [generatedVllmToken, setGeneratedVllmToken] = useState('');
@@ -53,7 +53,7 @@ export const SettingsPage = ({ fetchData, notify, proxyEnabled = false }) => {
     setEnableCUDACompatibility(Boolean(data.enable_cuda_compatibility));
     setHFHubOffline(Boolean(data.hf_hub_offline));
     setVllmImage(data.vllm_image || '');
-    setServerBindIP(data.server_bind_ip || '0.0.0.0');
+    setServerBindIP(data.server_bind_ip || '127.0.0.1');
     setDiskData(data);
     setRamData(data);
   };
@@ -99,10 +99,12 @@ export const SettingsPage = ({ fetchData, notify, proxyEnabled = false }) => {
   const saveAndRefresh = async (payload, successMessage) => {
     setSaving(true);
     try {
-      await saveSettings(payload);
+      const saveResponse = await saveSettings(payload);
       const response = await getSettings();
       applySettingsData(response.data);
-      notify(successMessage);
+      // The server normalizes hf_cache; report the path it actually saved.
+      const savedHFCache = saveResponse?.data?.hf_cache ?? response.data?.hf_cache ?? '';
+      notify(typeof successMessage === 'function' ? successMessage(savedHFCache) : successMessage);
       fetchData();
     } catch (requestError) {
       notify(getErrorDetail(requestError, 'Error saving settings'), 'danger');
@@ -119,7 +121,9 @@ export const SettingsPage = ({ fetchData, notify, proxyEnabled = false }) => {
 
     await saveAndRefresh(
       payload,
-      requestedHFCache && requestedHFCache !== hfCache ? `Settings saved. Hugging Face cache path normalized to ${hfCache}.` : 'Settings saved successfully.',
+      (savedHFCache) => (requestedHFCache && savedHFCache && savedHFCache !== requestedHFCache
+        ? `Settings saved. Hugging Face cache path normalized to ${savedHFCache}.`
+        : 'Settings saved successfully.'),
     );
   };
 
@@ -398,7 +402,7 @@ export const SettingsPage = ({ fetchData, notify, proxyEnabled = false }) => {
             {!proxyEnabled && (
               <div className="form-group mt-4">
                 <label className="form-label" htmlFor="serverBindIP">Default Server Bind IP</label>
-                <input id="serverBindIP" type="text" className="form-control" value={serverBindIP} onChange={(event) => setServerBindIP(event.target.value)} placeholder="0.0.0.0" disabled={saving || loading} />
+                <input id="serverBindIP" type="text" className="form-control" value={serverBindIP} onChange={(event) => setServerBindIP(event.target.value)} placeholder="127.0.0.1" disabled={saving || loading} />
                 <p className="text-secondary text-sm mt-1">Applies to new direct model servers. Proxy mode keeps model servers on loopback.</p>
               </div>
             )}

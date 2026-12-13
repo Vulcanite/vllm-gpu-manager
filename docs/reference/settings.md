@@ -41,7 +41,7 @@ Change settings in the dashboard's **Settings** page or with `vllm-manager setti
   "enable_cuda_compatibility": false,
   "hf_hub_offline": false,
   "vllm_image": "vllm/vllm-openai:v0.23.0",
-  "server_bind_ip": "0.0.0.0",
+  "server_bind_ip": "127.0.0.1",
   "routing_table": {
     "meta-llama/Llama-3.3-70B-Instruct": 8080
   }
@@ -60,7 +60,7 @@ Change settings in the dashboard's **Settings** page or with `vllm-manager setti
 | `enable_cuda_compatibility`| Boolean | `false` | Injects `VLLM_ENABLE_CUDA_COMPATIBILITY=1`. |
 | `hf_hub_offline` | Boolean | `false` | Injects `HF_HUB_OFFLINE=1` into newly launched servers. |
 | `vllm_image` | String | `vllm/vllm-openai:v0.23.0` | Default Docker image used for downloads and serving. |
-| `server_bind_ip` | String | `0.0.0.0` | Default direct bind IP for containers outside proxy mode. |
+| `server_bind_ip` | String | `127.0.0.1` | Default direct bind IP for containers outside proxy mode. Use `0.0.0.0` to reach models from other hosts, and set a vLLM API key when you do; `vllm-manager doctor` warns about a non-loopback bind without a key. Existing settings files keep their value on upgrade. |
 | `routing_table` | Map | `{}` | Model name/alias to container port mapping. |
 | `proxy_max_body_bytes` | Integer | `33554432` (32 MiB) | Maximum POST body size the `/v1/` proxy will buffer to sniff the `model` field. Requests over the limit return `413`. |
 

@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -122,7 +125,7 @@ func runDoctor() doctorReport {
 	if detail, ok := doctorRuntimeSignal(); ok {
 		add("NVIDIA Container Toolkit", doctorPass, detail, true)
 	} else {
-		add("NVIDIA Container Toolkit", doctorWarn, "could not confirm Docker NVIDIA runtime/toolkit from docker info", false)
+		add("NVIDIA Container Toolkit", doctorWarn, "no nvidia runtime in docker info and no NVIDIA CDI spec under /etc/cdi or /var/run/cdi", false)
 	}
 	if dockerReady {
 		if err := doctorCheckDockerGPU(); err != nil {
@@ -161,6 +164,11 @@ func runDoctor() doctorReport {
 			add("vLLM image", doctorPass, settings.VLLMImage+" is available locally", false)
 		}
 	}
+	if detail, warn := serverBindExposureWarning(settings); warn {
+		add("Model server exposure", doctorWarn, detail, false)
+	} else {
+		add("Model server exposure", doctorPass, detail, false)
+	}
 	checkSettingsPermissions(&checks)
 	checkDashboardCerts(&checks)
 
@@ -174,16 +182,47 @@ func runDoctor() doctorReport {
 	return doctorReport{Checks: checks, OK: ok}
 }
 
-func dockerNVIDIASignal() (string, bool) {
+// serverBindExposureWarning reports whether model servers would listen on a
+// non-loopback address without a vLLM API key, i.e. unauthenticated on the
+// network for direct (CLI or --no-proxy) launches.
+func serverBindExposureWarning(s Settings) (string, bool) {
+	bindIP := strings.TrimSpace(s.ServerBindIP)
+	addr, err := netip.ParseAddr(bindIP)
+	if err != nil || addr.IsLoopback() {
+		return fmt.Sprintf("model servers bind to %s", bindIP), false
+	}
+	if strings.TrimSpace(s.VLLMAPIKey) != "" {
+		return fmt.Sprintf("model servers bind to %s and require the vLLM API key", bindIP), false
+	}
+	return fmt.Sprintf("server_bind_ip is %s and no vLLM API key is set: directly launched model servers are reachable without authentication; set a key (settings set --vllm-api-key) or bind to 127.0.0.1", bindIP), true
+}
+
+// cdiSpecGlobs are where the NVIDIA Container Toolkit writes CDI specs.
+var cdiSpecGlobs = []string{"/etc/cdi/nvidia*.yaml", "/etc/cdi/nvidia*.json", "/var/run/cdi/nvidia*.yaml", "/var/run/cdi/nvidia*.json"}
+
+var dockerRuntimesJSON = func() ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{json .Runtimes}}").CombinedOutput()
-	if err != nil {
-		return "", false
+	return exec.CommandContext(ctx, "docker", "info", "--format", "{{json .Runtimes}}").CombinedOutput()
+}
+
+// dockerNVIDIASignal reports whether Docker can hand NVIDIA GPUs to
+// containers: an "nvidia" runtime in docker info, or else an NVIDIA CDI spec.
+func dockerNVIDIASignal() (string, bool) {
+	if out, err := dockerRuntimesJSON(); err == nil {
+		var runtimes map[string]json.RawMessage
+		if json.Unmarshal(out, &runtimes) == nil {
+			for name := range runtimes {
+				if strings.Contains(strings.ToLower(name), "nvidia") {
+					return fmt.Sprintf("Docker runtime %q is configured", name), true
+				}
+			}
+		}
 	}
-	text := strings.ToLower(string(out))
-	if strings.Contains(text, "nvidia") || strings.Contains(text, "containerd") {
-		return "docker info exposes NVIDIA/containerd runtime signals", true
+	for _, pattern := range cdiSpecGlobs {
+		if matches, _ := filepath.Glob(pattern); len(matches) > 0 {
+			return "NVIDIA CDI spec found at " + matches[0], true
+		}
 	}
 	return "", false
 }

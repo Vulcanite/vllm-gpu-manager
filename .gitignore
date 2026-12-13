@@ -1,11 +1,11 @@
 # Local settings and secrets
 settings.json
-test_qwen.py
 
 # Runtime output
-vllm-manager
+/vllm-manager
 vllm-manager.log
 .vllm-manager.state
+.vllm-manager.pid
 *.log
 server.crt
 server.key
@@ -28,13 +28,11 @@ build/
 .idea/
 .vscode/
 
-graphify-out/
 .agents/
 .codex/
 .opencode/
 .cursor/
 .claude/
-AGENTS.md
 CLAUDE.md
 
 # Monitoring runtime files and secrets

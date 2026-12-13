@@ -3,5 +3,36 @@ version: "2"
 linters:
   default: none
   enable:
+    - bodyclose
+    - errcheck
+    - gosec
     - govet
     - ineffassign
+    - staticcheck
+  settings:
+    gosec:
+      excludes:
+        # G204 (subprocess launched with variable) fires on every exec of
+        # nvidia-smi, docker and helper tools. Arguments are built from
+        # validated settings and passed as argv, never through a shell.
+        - G204
+        # G304 (file path from variable): every path read or written comes
+        # from the operator's own flags, settings or state directory, and the
+        # binary runs with that operator's privileges.
+        - G304
+        # G115 (integer conversion overflow): the int64/int -> uint64
+        # conversions are of sizes, counts and statfs fields that are checked
+        # non-negative (or are by definition) before conversion, and products
+        # go through checkedMulUint64.
+        - G115
+  exclusions:
+    presets:
+      # Unchecked Close/Flush/print/os.Remove/Setenv: the conventional set.
+      # Files that are written are closed with an explicit error check.
+      - std-error-handling
+    rules:
+      # Test helpers and the screenshot mock server are not shipped.
+      - path: (_test\.go|^scripts/)
+        linters:
+          - errcheck
+          - gosec

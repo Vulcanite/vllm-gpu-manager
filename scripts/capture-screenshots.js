@@ -1,3 +1,11 @@
+// Captures dashboard screenshots into static/img/screenshots/web/.
+//
+// puppeteer is deliberately not a project dependency (it downloads a
+// Chromium build); install it ad hoc when refreshing screenshots:
+//
+//   npm install --no-save puppeteer
+//   go run scripts/mock-dashboard.go &   # serves sample data on 127.0.0.1:9095
+//   node scripts/capture-screenshots.js
 const puppeteer = require('puppeteer');
 const path = require('path');
 const fs = require('fs');

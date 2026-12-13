@@ -37,7 +37,7 @@ The helper script starts Prometheus, Grafana and the NVIDIA DCGM exporter with D
 sudo /usr/share/vllm-manager/scripts/setup-monitoring.sh        # packaged install
 ```
 
-It asks for the Grafana admin login, the bind address and port (default `0.0.0.0:3000`) and TLS. Prometheus scrapes the DCGM exporter on `127.0.0.1:9400` and every vLLM server listed in `vllm-targets.yml`. Grafana comes with the NVIDIA DCGM dashboard (ID 22515) and a vLLM dashboard (ID 25263).
+It asks for the Grafana admin login, the bind address and port (default `0.0.0.0:3000`) and TLS. Prometheus scrapes the DCGM exporter on `127.0.0.1:9400` and every vLLM server listed in `vllm-targets.yml`. Grafana comes with the NVIDIA DCGM dashboard (ID 22515) and a vLLM dashboard (ID 25263). The images are pinned (Prometheus v3.17.0, Grafana 13.4.0, DCGM exporter 4.5.3-4.8.2) in `monitoring/docker-compose.yml`; bump them there deliberately rather than tracking `latest`.
 
 ### Keep the targets current
 

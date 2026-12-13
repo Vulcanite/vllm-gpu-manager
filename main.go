@@ -88,11 +88,11 @@ func parseDashboardFlags(args []string, errOut io.Writer) (dashboardFlagValues, 
 	fs.Bool("dashboard", false, "Run the web dashboard")
 	port := fs.String("port", defaults.Port, "Port to run the dashboard on")
 	host := fs.String("host", defaults.Host, "Host IP address to bind the dashboard on")
-	httpsEnabled := fs.Bool("https", defaults.HTTPS, "enable HTTPS with generated local certificates")
+	httpsEnabled := fs.Bool("https", defaults.HTTPS, httpsFlagUsage)
 	noProxy := fs.Bool("no-proxy", defaults.NoProxy, "disable the OpenAI-compatible proxy gateway on /v1/")
 	monitoring := fs.Bool("monitoring", defaults.Monitoring, "sync running vLLM servers into the Prometheus file-SD targets file")
 	monitoringTargetsFile := fs.String("monitoring-targets-file", defaults.MonitoringTargets, "Prometheus file-SD targets file for vLLM metrics")
-	insecureNoAuth := fs.Bool("insecure-no-auth", defaults.InsecureNoAuth, "allow a non-loopback --host without VLLM_MANAGER_PASSWORD (anyone who can reach the port controls Docker)")
+	insecureNoAuth := fs.Bool("insecure-no-auth", defaults.InsecureNoAuth, insecureNoAuthFlagUsage)
 	fs.Usage = func() { printRootHelp(errOut) }
 	if err := fs.Parse(args); err != nil {
 		return dashboardFlagValues{}, false, err

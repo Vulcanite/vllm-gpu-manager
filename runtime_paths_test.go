@@ -15,7 +15,7 @@ func TestRuntimePathsDefaultToWorkingDirectory(t *testing.T) {
 	if got := settingsFilePath(); got != "settings.json" {
 		t.Fatalf("settingsFilePath()=%q, want settings.json", got)
 	}
-	if got := defaultMonitoringTargetsPath(); got != filepath.Join("monitoring", "vllm-targets.yml") {
+	if got := defaultMonitoringTargetsPath(); got != filepath.Join("monitoring", "runtime", "vllm-targets.yml") {
 		t.Fatalf("defaultMonitoringTargetsPath()=%q", got)
 	}
 }

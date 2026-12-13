@@ -27,7 +27,7 @@ const (
 	serviceNoProxyEnv           = "VLLM_MANAGER_NO_PROXY"
 	serviceMonitoringEnv        = "VLLM_MANAGER_MONITORING"
 	serviceMonitoringTargetsEnv = "VLLM_MANAGER_MONITORING_TARGETS_FILE"
-	servicePasswordEnv          = "VLLM_MANAGER_PASSWORD"
+	servicePasswordEnv          = "VLLM_MANAGER_PASSWORD" //nolint:gosec // G101: an env var name, not a credential
 	serviceInsecureNoAuthEnv    = "VLLM_MANAGER_INSECURE_NO_AUTH"
 )
 
@@ -336,23 +336,23 @@ func writeServiceConfig(path string, config serviceConfig) error {
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	if err := tmp.Chmod(0o640); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if info, err := os.Stat(path); err == nil {
 		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
 			if err := tmp.Chown(int(stat.Uid), int(stat.Gid)); err != nil {
-				tmp.Close()
+				_ = tmp.Close()
 				return err
 			}
 		}
 	}
 	if _, err := io.WriteString(tmp, contents); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {

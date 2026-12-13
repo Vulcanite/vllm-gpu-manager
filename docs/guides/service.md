@@ -37,6 +37,16 @@ A non-loopback `--host` without a password is rejected. On a trusted network you
 
 The Hugging Face cache, Hugging Face token and vLLM API key are not service settings; set them with `sudo vllm-manager settings set` or in the dashboard.
 
+The unit is sandboxed with `ProtectSystem=strict`, `ProtectHome=read-only` and `PrivateTmp=true`; only `/var/lib/vllm-manager` is writable. If you move the Hugging Face cache elsewhere, allow it with a drop-in, or `doctor` reports the cache as not writable and the service does not start:
+
+```bash
+sudo systemctl edit vllm-manager
+# add:
+# [Service]
+# ReadWritePaths=/data/hf-cache
+sudo systemctl restart vllm-manager
+```
+
 ### Start and inspect
 
 ```bash
@@ -65,6 +75,10 @@ Restart=on-failure
 RestartSec=5s
 UMask=0027
 NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vllm-manager
+ProtectHome=read-only
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
@@ -91,14 +105,15 @@ Run from the folder that holds the `vllm-manager` binary:
 
 ```bash
 ./manager.sh start                                   # 127.0.0.1:9090
-./manager.sh start 8080 change-me --host 0.0.0.0     # port, password, host
+VLLM_MANAGER_PASSWORD='change-me' ./manager.sh start 8080 --host 0.0.0.0
+./manager.sh start 8080 --host 0.0.0.0 --ask-password  # prompts for the password
 ./manager.sh start 8080 --host 0.0.0.0 --insecure-no-auth
 ./manager.sh status
 ./manager.sh restart                                 # reuses the saved options
 ./manager.sh stop
 ```
 
-Other options: `--no-proxy`, `--https`, `--monitoring` and `--monitoring-targets-file <path>`. The options and password are saved in `.vllm-manager.state` (mode `0600`) so `restart` can reuse them. If the binary exits during start-up, for example on a non-loopback host without a password, `start` prints the end of `vllm-manager.log` and fails.
+Other options: `--no-proxy`, `--https`, `--monitoring` and `--monitoring-targets-file <path>`. The options (not the password) are saved in `.vllm-manager.state` (mode `0600`) so `restart` can reuse them; supply the password again through `VLLM_MANAGER_PASSWORD` or `--ask-password`. The password reaches the binary through its environment, never its command line. If the binary exits during start-up, for example on a non-loopback host without a password, `start` prints the end of `vllm-manager.log` and fails. It records the dashboard's PID in `.vllm-manager.pid` (mode `0600`), and `stop`, `status` and `restart` act only on that process, never on other `vllm-manager` processes such as the systemd service. The helper works from its own directory, so the state, PID and log files sit next to the binary wherever you call it from.
 
 </TabItem>
 </Tabs>

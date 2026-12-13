@@ -15,12 +15,18 @@ import (
 
 type modelKVCacheEstimate struct {
 	Layers             int
+	AttentionHeads     int
 	KeyValueHeads      int
 	HeadDim            int
 	DTypeBytes         int
 	DefaultMaxModelLen int
 	ModelType          string
 	IsMultimodal       bool
+	// MLALatentDim is kv_lora_rank + qk_rope_head_dim for DeepSeek-style
+	// multi-head latent attention (0 otherwise). vLLM v0.23.0 caches one
+	// latent vector of this size per token per layer, replicated on every
+	// TP rank (ModelConfig.get_num_kv_heads returns 1 under MLA).
+	MLALatentDim int
 }
 
 const (
@@ -96,6 +102,13 @@ func (estimate modelKVCacheEstimate) fullBytesPerToken() uint64 {
 	if !estimate.isComplete() {
 		return 0
 	}
+	if estimate.MLALatentDim > 0 {
+		value, ok := checkedMulUint64(uint64(estimate.Layers), uint64(estimate.MLALatentDim), uint64(estimate.DTypeBytes))
+		if !ok {
+			return 0
+		}
+		return value
+	}
 	value, ok := checkedMulUint64(
 		2,
 		uint64(estimate.Layers),
@@ -112,6 +125,14 @@ func (estimate modelKVCacheEstimate) fullBytesPerToken() uint64 {
 func (estimate modelKVCacheEstimate) bytesPerTokenPerGPU(tensorParallelSize int) (uint64, error) {
 	if !estimate.isComplete() || tensorParallelSize <= 0 {
 		return 0, nil
+	}
+	if estimate.MLALatentDim > 0 {
+		// The latent cache is replicated, not sharded, across TP ranks.
+		value, ok := checkedMulUint64(uint64(estimate.Layers), uint64(estimate.MLALatentDim), uint64(estimate.DTypeBytes))
+		if !ok {
+			return 0, validationError("KV cache size estimate overflows uint64 before applying max_model_len")
+		}
+		return value, nil
 	}
 
 	kvHeadsPerGPU := ceilDiv(estimate.KeyValueHeads, tensorParallelSize)
@@ -131,7 +152,42 @@ func (estimate modelKVCacheEstimate) bytesPerTokenPerGPU(tensorParallelSize int)
 	return value, nil
 }
 
+// tpHeadsCompatible applies vLLM's tensor-parallel head rules (v0.23.0,
+// ModelConfig.verify_with_parallel_config and QKVParallelLinear): attention
+// heads must divide evenly across ranks; KV heads must either divide evenly
+// (kv >= tp) or be replicated evenly (tp % kv == 0 when tp > kv). A
+// non-positive head count skips that part of the check.
+func tpHeadsCompatible(attnHeads, kvHeads, tp int) error {
+	if tp <= 0 {
+		return validationError("tensor_parallel_size must be positive")
+	}
+	if attnHeads > 0 && attnHeads%tp != 0 {
+		return validationError("num_attention_heads (%d) is not divisible by tensor_parallel_size (%d); vLLM will refuse to start", attnHeads, tp)
+	}
+	if kvHeads > 0 {
+		if kvHeads >= tp && kvHeads%tp != 0 {
+			return validationError("num_key_value_heads (%d) is not divisible by tensor_parallel_size (%d); vLLM will refuse to start", kvHeads, tp)
+		}
+		if kvHeads < tp && tp%kvHeads != 0 {
+			return validationError("tensor_parallel_size (%d) is not a multiple of num_key_value_heads (%d), so KV heads can't be replicated evenly; vLLM will refuse to start", tp, kvHeads)
+		}
+	}
+	return nil
+}
+
+// tpHeadsCompatible applies the package-level rule with the model's exemptions.
+func (estimate modelKVCacheEstimate) tpHeadsCompatible(attnHeads, tp int) error {
+	kvHeads := estimate.KeyValueHeads
+	if !estimate.requiresDivisibleKVHeads() {
+		kvHeads = 0
+	}
+	return tpHeadsCompatible(attnHeads, kvHeads, tp)
+}
+
 func (estimate modelKVCacheEstimate) requiresDivisibleKVHeads() bool {
+	if estimate.MLALatentDim > 0 {
+		return false
+	}
 	return !strings.EqualFold(strings.TrimSpace(estimate.ModelType), "deepseek_v4")
 }
 
@@ -292,6 +348,103 @@ func getConfigInt(primary map[string]interface{}, fallback map[string]interface{
 	return 0, false
 }
 
+// ropeParameterSets returns the RoPE scaling parameter objects in a config:
+// rope_parameters (transformers v5, possibly nested per layer type) or the
+// legacy rope_scaling, from the text config first, then the root.
+func ropeParameterSets(config, root map[string]interface{}) []map[string]interface{} {
+	for _, cfg := range []map[string]interface{}{config, root} {
+		if cfg == nil {
+			continue
+		}
+		for _, key := range []string{"rope_parameters", "rope_scaling"} {
+			obj, ok := getConfigObject(cfg, key)
+			if !ok {
+				continue
+			}
+			if _, flat := obj["rope_type"]; flat {
+				return []map[string]interface{}{obj}
+			}
+			if _, flat := obj["type"]; flat {
+				return []map[string]interface{}{obj}
+			}
+			names := make([]string, 0, len(obj))
+			for name := range obj {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			var sets []map[string]interface{}
+			for _, name := range names {
+				if nested, ok := obj[name].(map[string]interface{}); ok {
+					sets = append(sets, nested)
+				}
+			}
+			if len(sets) > 0 {
+				return sets
+			}
+			return []map[string]interface{}{obj}
+		}
+	}
+	return nil
+}
+
+// applyRoPEScalingToMaxLen mirrors vLLM v0.23.0's _get_and_verify_max_len:
+// unless the model is Gemma 3 (whose limit is already scaled), every RoPE type
+// other than su, longrope and llama3 multiplies the derived limit by its
+// factor, and yarn starts from original_max_position_embeddings.
+func applyRoPEScalingToMaxLen(config, root map[string]interface{}, modelType string, maxLen int) int {
+	if strings.Contains(strings.ToLower(modelType), "gemma3") {
+		return maxLen
+	}
+	sets := ropeParameterSets(config, root)
+	if len(sets) == 0 {
+		return maxLen
+	}
+	derived := float64(maxLen)
+	factor := 1.0
+	for _, rp := range sets {
+		ropeType, ok := jsonString(rp["rope_type"])
+		if !ok {
+			ropeType, _ = jsonString(rp["type"])
+		}
+		switch strings.ToLower(ropeType) {
+		case "su", "longrope", "llama3":
+			continue
+		}
+		if f, ok := rp["factor"].(float64); ok && f > 0 && !math.IsInf(f, 0) {
+			factor = f
+		}
+		if strings.EqualFold(ropeType, "yarn") {
+			if original, ok := getConfigInt(rp, config, "original_max_position_embeddings"); ok {
+				derived = float64(original)
+			} else if original, ok := getConfigInt(root, nil, "original_max_position_embeddings"); ok {
+				derived = float64(original)
+			}
+		}
+	}
+	scaled := derived * factor
+	if scaled < 1 || scaled >= float64(math.MaxInt32) {
+		return maxLen
+	}
+	return int(scaled)
+}
+
+// getConfigIntKeyFirst is like getConfigInt but tries each name in both
+// configs before moving to the next name, so name priority beats config
+// priority.
+func getConfigIntKeyFirst(primary map[string]interface{}, fallback map[string]interface{}, names ...string) (int, bool) {
+	for _, name := range names {
+		for _, config := range []map[string]interface{}{primary, fallback} {
+			if config == nil {
+				continue
+			}
+			if value, ok := jsonInt(config[name]); ok {
+				return value, true
+			}
+		}
+	}
+	return 0, false
+}
+
 func getConfigString(primary map[string]interface{}, fallback map[string]interface{}, names ...string) (string, bool) {
 	configs := []map[string]interface{}{primary}
 	if fallback != nil {
@@ -382,7 +535,10 @@ func readModelKVCacheEstimate(data []byte) (modelKVCacheEstimate, error) {
 		config = textConfig
 	}
 
-	maxModelLen, _ := getConfigInt(
+	// sliding_window is an attention window, not a context limit, so it is
+	// deliberately not a fallback here. Key-first lookup lets a root
+	// max_position_embeddings beat a lower-priority key in text_config.
+	maxModelLen, _ := getConfigIntKeyFirst(
 		config,
 		root,
 		"max_position_embeddings",
@@ -391,9 +547,11 @@ func readModelKVCacheEstimate(data []byte) (modelKVCacheEstimate, error) {
 		"model_max_length",
 		"seq_length",
 		"n_positions",
-		"sliding_window",
 	)
 	modelType, _ := getConfigString(config, root, "model_type")
+	if maxModelLen > 0 {
+		maxModelLen = applyRoPEScalingToMaxLen(config, root, modelType, maxModelLen)
+	}
 	estimate := modelKVCacheEstimate{
 		DefaultMaxModelLen: maxModelLen,
 		ModelType:          modelType,
@@ -433,7 +591,17 @@ func readModelKVCacheEstimate(data []byte) (modelKVCacheEstimate, error) {
 		dtype = value
 	}
 
+	// DeepSeek-V2/V3-style MLA (vLLM is_deepseek_mla: kv_lora_rank set and
+	// no DeepSeek-V4 compress_ratios).
+	if kvLoraRank, ok := getConfigInt(config, root, "kv_lora_rank"); ok && kvLoraRank > 0 {
+		if _, isV4 := config["compress_ratios"]; !isV4 {
+			qkRope, _ := getConfigInt(config, root, "qk_rope_head_dim")
+			estimate.MLALatentDim = kvLoraRank + qkRope
+		}
+	}
+
 	estimate.Layers = layers
+	estimate.AttentionHeads = attentionHeads
 	estimate.KeyValueHeads = keyValueHeads
 	estimate.HeadDim = headDim
 	estimate.DTypeBytes = kvElementBytes(dtype)
@@ -529,12 +697,13 @@ func checkGPUOverlap(active []ActiveModel, requestedIDs []int, totalGPUs int, re
 		}
 	}
 
-	// Accumulate mem_util already committed per GPU across running model containers.
+	// Accumulate mem_util already committed per GPU across server containers
+	// that occupy their GPUs (running, restarting or paused, as in Best fit).
 	// Download containers have no GPU allocation and are excluded by the caller via
 	// the isDownloadContainer check in GetActiveModels.
 	committedUtil := make(map[int]float64, totalGPUs)
 	for _, m := range active {
-		if strings.ToLower(m.State) != "running" {
+		if !occupiesGPUs(m.State) {
 			continue
 		}
 
@@ -549,11 +718,12 @@ func checkGPUOverlap(active []ActiveModel, requestedIDs []int, totalGPUs int, re
 		}
 	}
 
-	// Check every requested GPU: committed + new must not exceed 1.0
+	// Check every requested GPU: committed + new must leave Best fit's host
+	// reserve free.
 	var overloaded []string
 	for id := range requested {
 		combined := committedUtil[id] + requestedMemUtil
-		if combined > 1.0 {
+		if combined > maxCombinedGPUUtilization+1e-9 {
 			overloaded = append(overloaded,
 				fmt.Sprintf("GPU %d (already %.0f%% committed, adding %.0f%% would reach %.0f%%)",
 					id,
@@ -567,7 +737,8 @@ func checkGPUOverlap(active []ActiveModel, requestedIDs []int, totalGPUs int, re
 	if len(overloaded) > 0 {
 		sort.Strings(overloaded)
 		return validationError(
-			"combined GPU memory utilization would exceed 100%% on: %s — stop existing containers or lower mem_util",
+			"combined GPU memory utilization would exceed %.0f%% on: %s — stop existing containers or lower mem_util",
+			maxCombinedGPUUtilization*100,
 			strings.Join(overloaded, "; "),
 		)
 	}
@@ -642,17 +813,14 @@ func CheckModelFitsInVRAM(model string, hfCache string, selectedGPUs []GPUInfo, 
 		)
 	}
 
-	// Generic GQA/MQA models shard KV heads across TP ranks, so vLLM rejects
-	// non-divisible KV head counts. DeepSeek-V4 uses vLLM's MLA implementation
-	// and its configs intentionally report num_key_value_heads=1 even for
-	// multi-GPU tensor parallel launches.
-	if parallelismMode == ParallelismTensor && kvEstimateOK && estimate.requiresDivisibleKVHeads() && estimate.KeyValueHeads > 0 && estimate.KeyValueHeads%gpus != 0 {
-		return validationError(
-			"num_key_value_heads (%d) is not divisible by tensor_parallel_size (%d); vLLM will refuse to start — use a divisor of %d GPUs instead",
-			estimate.KeyValueHeads,
-			gpus,
-			estimate.KeyValueHeads,
-		)
+	// vLLM shards attention heads across TP ranks and either shards or
+	// replicates KV heads. DeepSeek-V4 uses vLLM's MLA implementation and its
+	// configs intentionally report num_key_value_heads=1, so its KV part is
+	// exempt (see requiresDivisibleKVHeads).
+	if parallelismMode == ParallelismTensor && kvEstimateOK {
+		if err := estimate.tpHeadsCompatible(estimate.AttentionHeads, gpus); err != nil {
+			return err
+		}
 	}
 
 	effectiveMaxLen := requestedMaxLen
@@ -681,6 +849,10 @@ func CheckModelFitsInVRAM(model string, hfCache string, selectedGPUs []GPUInfo, 
 	kvBytesPerTokenPerGPU := requirement.KVBytesPerToken
 
 	for _, gpu := range selectedGPUs {
+		if gpu.MemoryUnknown {
+			log.Printf("[VRAM] WARNING: GPU %d reports memory as unknown; skipping its VRAM fit checks", gpu.ID)
+			continue
+		}
 		// The budget is total×util, not MemoryFree.
 		// MemoryFree is volatile and doesn't represent what vLLM will actually get.
 		utilizationBudget := uint64(float64(gpu.MemoryTotal) * utilization)

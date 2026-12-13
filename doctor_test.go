@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"vllm-manager/api"
@@ -99,4 +101,46 @@ func TestRunDoctorTreatsMissingVLLMImageAsWarning(t *testing.T) {
 		}
 	}
 	t.Fatalf("runDoctor() missing optional image warning: %+v", report)
+}
+
+func TestServerBindExposureWarning(t *testing.T) {
+	if _, warn := serverBindExposureWarning(Settings{ServerBindIP: "0.0.0.0"}); !warn {
+		t.Fatal("0.0.0.0 without a key should warn")
+	}
+	if _, warn := serverBindExposureWarning(Settings{ServerBindIP: "0.0.0.0", VLLMAPIKey: "k"}); warn {
+		t.Fatal("0.0.0.0 with a key should not warn")
+	}
+	if _, warn := serverBindExposureWarning(Settings{ServerBindIP: "127.0.0.1"}); warn {
+		t.Fatal("loopback should not warn")
+	}
+}
+
+func TestDockerNVIDIASignalRequiresNvidiaRuntimeOrCDI(t *testing.T) {
+	previousRuntimes, previousGlobs := dockerRuntimesJSON, cdiSpecGlobs
+	t.Cleanup(func() { dockerRuntimesJSON, cdiSpecGlobs = previousRuntimes, previousGlobs })
+	cdiSpecGlobs = []string{filepath.Join(t.TempDir(), "nvidia*.yaml")}
+
+	dockerRuntimesJSON = func() ([]byte, error) {
+		return []byte(`{"io.containerd.runc.v2":{"path":"runc"},"runc":{"path":"runc"}}`), nil
+	}
+	if _, ok := dockerNVIDIASignal(); ok {
+		t.Fatal("runc-only runtimes must not pass the NVIDIA check")
+	}
+
+	dockerRuntimesJSON = func() ([]byte, error) {
+		return []byte(`{"nvidia":{"path":"nvidia-container-runtime"},"runc":{"path":"runc"}}`), nil
+	}
+	if detail, ok := dockerNVIDIASignal(); !ok || !strings.Contains(detail, "nvidia") {
+		t.Fatalf("nvidia runtime not detected: %q", detail)
+	}
+
+	dir := t.TempDir()
+	cdiSpecGlobs = []string{filepath.Join(dir, "nvidia*.yaml")}
+	if err := os.WriteFile(filepath.Join(dir, "nvidia.yaml"), []byte("cdiVersion: 0.5.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dockerRuntimesJSON = func() ([]byte, error) { return []byte(`{"runc":{}}`), nil }
+	if detail, ok := dockerNVIDIASignal(); !ok || !strings.Contains(detail, "CDI") {
+		t.Fatalf("CDI spec not detected: %q %v", detail, ok)
+	}
 }

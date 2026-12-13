@@ -31,6 +31,8 @@ npm install
 npm run dev
 ```
 
+The dev server (port 5173) proxies `/api` to the backend on `localhost:9090`, so the browser sees `/api` as same-origin and no CORS setup is needed. If you serve the UI from another origin that calls the backend directly, list that exact origin in `VLLM_MANAGER_ALLOWED_ORIGINS` (comma-separated, e.g. `VLLM_MANAGER_ALLOWED_ORIGINS=http://localhost:5173`); other localhost ports are not trusted.
+
 ### 4. Running Backend Tests
 Execute unit tests with the Go race detector enabled:
 
@@ -54,4 +56,4 @@ npm run docs:build
 1. **Keep Pull Requests Focused**: Target a specific feature, bug fix, or documentation improvement.
 2. **Add Tests**: Include unit tests in `api/` or root `*_test.go` files covering new logic or bug reproductions.
 3. **Preserve Compatibility**: Ensure CLI flag syntax and REST API schemas remain backwards compatible.
-4. **License Compliance**: Dependencies must be compatible with the **Apache-2.0** license. Run `./scripts/check-licenses.sh` to verify.
+4. **License Compliance**: Dependencies must be compatible with the **Apache-2.0** license. Run `./scripts/check-licenses.sh` to verify. After adding, removing or upgrading a Go module or frontend dependency, run `./scripts/gen-notices.sh` (after `npm --prefix frontend ci`) and commit the regenerated `THIRD_PARTY_NOTICES.md`; the license check fails when it is stale.

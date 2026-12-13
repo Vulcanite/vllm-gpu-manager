@@ -97,7 +97,7 @@ go test ./...
 CGO_ENABLED=0 go build -trimpath -o vllm-manager .
 ```
 
-The optional Alpine helper image is not a prerequisite. The manager pulls it automatically when a GPU runtime probe or cache deletion first needs it.
+The optional Alpine helper image (`alpine:3.22`, pinned by digest) is not a prerequisite. The manager pulls it automatically when a GPU runtime probe or cache deletion first needs it.
 
 ## Installation
 
@@ -194,6 +194,8 @@ To run on a trusted network without a password anyway, pass `--insecure-no-auth`
 
 Without a password, the dashboard API only answers requests addressed to `localhost` or an IP address. This blocks DNS rebinding, where a web page you visit points its own hostname at `127.0.0.1`. To reach a password-less dashboard by hostname, list it in `VLLM_MANAGER_ALLOWED_HOSTS` (comma-separated).
 
+Browser API calls are accepted only from the dashboard's own origin. To let a UI served from another origin call the API, list that exact origin in `VLLM_MANAGER_ALLOWED_ORIGINS` (comma-separated, e.g. `http://localhost:5173`).
+
 Dashboard HTTP is the default. Add `--https` to serve the dashboard with generated self-signed TLS files (`certs/server.crt` and `certs/server.key` for portable runs):
 
 ```bash
@@ -221,7 +223,7 @@ Run host checks before setup or after driver/Docker changes:
 
 `doctor` checks Linux, `nvidia-smi`, visible NVIDIA GPUs, driver-supported CUDA, Docker access, NVIDIA container runtime signals, Hugging Face cache access, and dashboard TLS files. The host CUDA toolkit (`nvcc`) is reported when present but remains optional for Docker-based serving.
 
-Dashboard startup and operational `gpu`, `model`, and `cache` commands run strict prerequisite checks first. They require Linux, at least one visible NVIDIA GPU, Docker API access, a successful short-lived Docker GPU provisioning probe, and a readable/writable Hugging Face cache. Help, version, doctor, settings, and service configuration remain available for diagnosis or repair. A missing local vLLM image is only a warning because Docker can pull it on first use.
+Dashboard startup runs strict prerequisite checks first (the same checks as `vllm-manager doctor`): Linux, at least one visible NVIDIA GPU, Docker API access, a successful short-lived Docker GPU provisioning probe, and a readable/writable Hugging Face cache. Operational `gpu`, `model`, and `cache` commands run a lighter check that starts no containers: the Docker API must answer, and for `gpu` commands and `model start`/`model restart`, `nvidia-smi` must run. Help, version, doctor, settings, and service configuration remain available for diagnosis or repair. A missing local vLLM image is only a warning because Docker can pull it on first use.
 
 Then open:
 
@@ -234,12 +236,12 @@ You can also use the helper script:
 ```bash
 ./manager.sh start
 ./manager.sh start 8080
-./manager.sh start 8080 change-me
-./manager.sh start 8080 change-me --host 0.0.0.0
-./manager.sh start 8080 change-me --no-proxy
-./manager.sh start 8080 change-me --https
-./manager.sh start 8080 change-me --monitoring
-./manager.sh start 8080 change-me --monitoring --monitoring-targets-file monitoring/vllm-targets.yml
+./manager.sh start 8080 --ask-password                     # prompts for the dashboard password
+VLLM_MANAGER_PASSWORD='change-me' ./manager.sh start 8080 --host 0.0.0.0
+./manager.sh start 8080 --ask-password --no-proxy
+./manager.sh start 8080 --ask-password --https
+./manager.sh start 8080 --ask-password --monitoring
+./manager.sh start 8080 --ask-password --monitoring --monitoring-targets-file monitoring/runtime/vllm-targets.yml
 ./manager.sh status
 ./manager.sh stop
 ./manager.sh restart
@@ -247,9 +249,11 @@ You can also use the helper script:
 
 Logs are written to `vllm-manager.log` when started through `manager.sh`.
 
-When `--monitoring` is set without `--monitoring-targets-file`, a portable/source binary uses `monitoring/vllm-targets.yml`. A packaged binary uses `/var/lib/vllm-manager/monitoring/vllm-targets.yml`.
+When `--monitoring` is set without `--monitoring-targets-file`, a portable/source binary uses `monitoring/runtime/vllm-targets.yml`, the directory `scripts/setup-monitoring.sh` mounts into Prometheus. A packaged binary uses `/var/lib/vllm-manager/monitoring/vllm-targets.yml`.
 
-The helper writes `.vllm-manager.state` with the last port, host, no-proxy flag state, HTTPS flag state, monitoring flag state, monitoring targets file, and dashboard password so `./manager.sh restart` reuses them. The state file is written with `0600` permissions but stores the password as plaintext.
+The dashboard password comes from `VLLM_MANAGER_PASSWORD` or, with `--ask-password` (or automatically for a non-loopback `--host` on a terminal), a hidden prompt. The helper passes it to the binary in the environment, never on its command line. A password given as a positional argument still works but is visible to other users in `ps`, and the helper warns about it.
+
+The helper writes `.vllm-manager.state` (mode `0600`) with the last port, host, no-proxy, HTTPS and monitoring flags and the monitoring targets file, so `./manager.sh restart` reuses them. It does not store the password: set `VLLM_MANAGER_PASSWORD` or pass `--ask-password` when restarting a password-protected dashboard. It records the dashboard's PID in `.vllm-manager.pid` (mode `0600`), and `stop`, `status` and `restart` act only on that process, never on other `vllm-manager` processes such as the systemd service. The helper works from its own directory, so the state, PID and log files sit next to the binary wherever you call it from.
 
 Dashboard mode handles `SIGINT` and `SIGTERM` with a graceful HTTP shutdown timeout, so in-flight API requests get a short window to finish during restarts.
 
@@ -290,7 +294,7 @@ Portable/source runs store settings in `settings.json` under the current working
   "enable_cuda_compatibility": false,
   "hf_hub_offline": false,
   "vllm_image": "vllm/vllm-openai:v0.23.0",
-  "server_bind_ip": "0.0.0.0",
+  "server_bind_ip": "127.0.0.1",
   "routing_table": {
     "Qwen/Qwen2.5-Coder-7B-Instruct": 8080
   }
@@ -299,9 +303,13 @@ Portable/source runs store settings in `settings.json` under the current working
 
 `proxy_users` stores named API keys for `/v1/` proxy clients. Proxied OpenAI-compatible requests must include `Authorization: Bearer <proxy_user_api_key>`. These keys are managed from the Proxy Gateway page.
 
+To set secrets from the CLI without exposing them in `ps`, read them from a file or stdin: `vllm-manager settings set --hf-token-file /path/to/token` or `--vllm-api-key-file -`. The plain `--hf-token` and `--vllm-api-key` flags still work but print a warning.
+
 `hf_cache` is the Hugging Face home directory, not the `hub` directory itself. If a user enters a path ending in `/hub`, the backend normalizes it to the parent directory.
 
-`vllm_api_key` is optional. In proxy mode, the manager passes it to newly created serving containers as `--api-key <value>` and rewrites proxied upstream requests to use it. Outside proxy mode, direct OpenAI-compatible clients must send `Authorization: Bearer <value>` for containers launched with the global key. Existing containers keep the command they were created with; recreate a container to apply a changed key.
+`vllm_api_key` is optional. In proxy mode, the manager passes it to newly created serving containers as the `VLLM_API_KEY` environment variable (kept out of the process command line) and rewrites proxied upstream requests to use it. Outside proxy mode, direct OpenAI-compatible clients must send `Authorization: Bearer <value>` for containers launched with the global key. Existing containers keep the command they were created with; recreate a container to apply a changed key.
+
+`server_bind_ip` is the host address model containers publish their port on outside proxy mode, including every CLI launch. It defaults to `127.0.0.1`. Set `0.0.0.0` (or a specific interface address) to reach models from other machines, and set `vllm_api_key` when you do: without a key those servers accept unauthenticated requests. `vllm-manager doctor` warns about that combination. Existing settings files keep their current value.
 
 `server_api_keys` stores optional per-container API key overrides for containers launched outside proxy mode. The keys are indexed by managed container name and are not used as proxy client keys.
 
@@ -440,7 +448,7 @@ The setup downloads pinned revisions of [NVIDIA DCGM Dashboard 22515](https://gr
 Start the dashboard with monitoring target sync enabled:
 
 ```bash
-./vllm-manager --dashboard --port 9090 --monitoring --monitoring-targets-file monitoring/vllm-targets.yml
+./vllm-manager --dashboard --port 9090 --monitoring --monitoring-targets-file monitoring/runtime/vllm-targets.yml
 ```
 
 When `--monitoring` is set, the dashboard mirrors running managed vLLM containers into the Prometheus file-SD target file. Stopped or removed containers are removed from the target file, but history remains in the named `vllm-manager-prometheus-data` volume. Grafana state is stored in `vllm-manager-grafana-data`. Neither volume is removed automatically.
@@ -513,4 +521,4 @@ The `vllm-manager` service account is added to the Docker group. Docker group me
 
 ## License
 
-vLLM Manager is licensed under the [Apache License 2.0](LICENSE). It permits commercial and private use, modification, and redistribution while preserving copyright/license notices and providing an express patent grant. Dependency licenses are checked in CI and summarized in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+vLLM Manager is licensed under the [Apache License 2.0](LICENSE). It permits commercial and private use, modification, and redistribution while preserving copyright/license notices and providing an express patent grant. Dependency licenses are checked in CI, and their license texts are reproduced in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), generated by `scripts/gen-notices.sh` (CI fails if it is stale).

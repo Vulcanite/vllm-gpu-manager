@@ -99,7 +99,7 @@ export const Dashboard = ({
                 <div className="metric-row">
                   <span>Memory</span>
                   <span className="metric-value">
-                    {formatBytes(gpu.memory_used)} / {formatBytes(gpu.memory_total)}
+                    {gpu.memory_unknown ? 'memory unknown' : `${formatBytes(gpu.memory_used)} / ${formatBytes(gpu.memory_total)}`}
                   </span>
                 </div>
                 <div className="progress-bar-bg">

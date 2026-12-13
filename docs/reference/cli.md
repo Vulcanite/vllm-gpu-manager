@@ -34,7 +34,7 @@ These start the web dashboard instead of running a command:
 vllm-manager --dashboard [--host <ip>] [--port <port>] [--https] [--no-proxy] [--monitoring] [--insecure-no-auth]
 ```
 
-Lifecycle commands (`model start/stop/restart/remove`, `cache delete`, `settings set`) refuse to run while the dashboard is running, so two processes do not change the same state. Pass `--force` to run them anyway.
+Lifecycle commands (`model start/stop/restart/remove/download`, `cache delete`, `settings set`) refuse to run while the dashboard is running, so two processes do not change the same state. Pass `--force` to run them anyway.
 
 ---
 
@@ -160,13 +160,15 @@ Update stored settings:
 ```bash
 vllm-manager settings set \
   [--hf-cache <path>] \
-  [--hf-token <token> | --clear-hf-token] \
-  [--vllm-api-key <key> | --clear-vllm-api-key] \
+  [--hf-token-file <path|-> | --hf-token <token> | --clear-hf-token] \
+  [--vllm-api-key-file <path|-> | --vllm-api-key <key> | --clear-vllm-api-key] \
   [--vllm-image <image:tag>] \
   [--server-bind-ip <ip>] \
   [--vllm-cuda-compatibility] \
   [--hf-hub-offline]
 ```
+
+Prefer `--hf-token-file` and `--vllm-api-key-file` (a path, or `-` to read stdin): values given with `--hf-token` or `--vllm-api-key` are visible to other local users in `ps`, and the command prints a warning when they are used.
 
 ---
 

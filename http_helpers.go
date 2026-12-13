@@ -31,13 +31,19 @@ func newAppError(status int, format string, args ...interface{}) error {
 
 func writeJSON(w http.ResponseWriter, value interface{}) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(value)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		// Headers are already sent; the client has gone or the value is
+		// not encodable. Log it rather than write a second response.
+		log.Printf("write JSON response: %v", err)
+	}
 }
 
 func writeJSONError(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]string{"detail": detail})
+	if err := json.NewEncoder(w).Encode(map[string]string{"detail": detail}); err != nil {
+		log.Printf("write JSON error response: %v", err)
+	}
 }
 
 // redactSensitive scrubs known secret forms from a human-readable string
@@ -257,14 +263,25 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	if errors.As(err, &appErr) {
 		status = appErr.Status
 	}
-	log.Printf("[API] error: %s -> %d", redactSensitive(err.Error()), status)
-	writeJSONError(w, status, err.Error())
+	message := redactSensitive(err.Error())
+	log.Printf("[API] error: %s -> %d", message, status)
+	writeJSONError(w, status, message)
 }
 
+// maxJSONBodyBytes caps dashboard API request bodies (the /v1 proxy has its
+// own, configurable limit and does not use decodeJSONBody).
+const maxJSONBodyBytes = 1 << 20
+
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, value interface{}) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d bytes", maxJSONBodyBytes))
+			return false
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return false
 	}
@@ -277,12 +294,10 @@ func isAllowedOrigin(origin string, requestHost string) bool {
 		return false
 	}
 
+	// Exact host:port only. Ports don't separate sites for cookies, so any
+	// other local origin (Jupyter, a dev server, a local web page) would
+	// otherwise get credentialed access to the dashboard API.
 	if parsed.Host == requestHost {
-		return true
-	}
-
-	host := parsed.Hostname()
-	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
 		return true
 	}
 
@@ -292,6 +307,19 @@ func isAllowedOrigin(origin string, requestHost string) bool {
 		}
 	}
 	return false
+}
+
+// isAllowedReferer applies the origin rules to the origin part of a Referer.
+func isAllowedReferer(referer string, requestHost string) bool {
+	parsed, err := url.Parse(referer)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return false
+	}
+	return isAllowedOrigin(parsed.Scheme+"://"+parsed.Host, requestHost)
+}
+
+func isSafeMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
 }
 
 // isAllowedHost guards the unauthenticated dashboard against DNS rebinding: a
@@ -351,6 +379,13 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			recorder.Header().Set("Access-Control-Allow-Origin", origin)
 			recorder.Header().Set("Vary", "Origin")
 			recorder.Header().Set("Access-Control-Allow-Credentials", "true")
+		} else if !isSafeMethod(r.Method) {
+			// A plain HTML form POST from another site may omit Origin;
+			// without a matching Referer either, refuse to act on it.
+			if referer := r.Header.Get("Referer"); referer == "" || !isAllowedReferer(referer, r.Host) {
+				writeJSONError(recorder, http.StatusForbidden, "cross-origin request refused: state-changing requests need a matching Origin or Referer header")
+				return
+			}
 		}
 		recorder.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE")
 		recorder.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Accept-Encoding, X-Requested-With")
