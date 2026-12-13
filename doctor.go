@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -123,7 +125,7 @@ func runDoctor() doctorReport {
 	if detail, ok := doctorRuntimeSignal(); ok {
 		add("NVIDIA Container Toolkit", doctorPass, detail, true)
 	} else {
-		add("NVIDIA Container Toolkit", doctorWarn, "could not confirm Docker NVIDIA runtime/toolkit from docker info", false)
+		add("NVIDIA Container Toolkit", doctorWarn, "no nvidia runtime in docker info and no NVIDIA CDI spec under /etc/cdi or /var/run/cdi", false)
 	}
 	if dockerReady {
 		if err := doctorCheckDockerGPU(); err != nil {
@@ -195,16 +197,32 @@ func serverBindExposureWarning(s Settings) (string, bool) {
 	return fmt.Sprintf("server_bind_ip is %s and no vLLM API key is set: directly launched model servers are reachable without authentication; set a key (settings set --vllm-api-key) or bind to 127.0.0.1", bindIP), true
 }
 
-func dockerNVIDIASignal() (string, bool) {
+// cdiSpecGlobs are where the NVIDIA Container Toolkit writes CDI specs.
+var cdiSpecGlobs = []string{"/etc/cdi/nvidia*.yaml", "/etc/cdi/nvidia*.json", "/var/run/cdi/nvidia*.yaml", "/var/run/cdi/nvidia*.json"}
+
+var dockerRuntimesJSON = func() ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{json .Runtimes}}").CombinedOutput()
-	if err != nil {
-		return "", false
+	return exec.CommandContext(ctx, "docker", "info", "--format", "{{json .Runtimes}}").CombinedOutput()
+}
+
+// dockerNVIDIASignal reports whether Docker can hand NVIDIA GPUs to
+// containers: an "nvidia" runtime in docker info, or else an NVIDIA CDI spec.
+func dockerNVIDIASignal() (string, bool) {
+	if out, err := dockerRuntimesJSON(); err == nil {
+		var runtimes map[string]json.RawMessage
+		if json.Unmarshal(out, &runtimes) == nil {
+			for name := range runtimes {
+				if strings.Contains(strings.ToLower(name), "nvidia") {
+					return fmt.Sprintf("Docker runtime %q is configured", name), true
+				}
+			}
+		}
 	}
-	text := strings.ToLower(string(out))
-	if strings.Contains(text, "nvidia") || strings.Contains(text, "containerd") {
-		return "docker info exposes NVIDIA/containerd runtime signals", true
+	for _, pattern := range cdiSpecGlobs {
+		if matches, _ := filepath.Glob(pattern); len(matches) > 0 {
+			return "NVIDIA CDI spec found at " + matches[0], true
+		}
 	}
 	return "", false
 }
