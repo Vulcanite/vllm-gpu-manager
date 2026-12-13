@@ -116,8 +116,29 @@ func downloadContainersForModel(containers []managedVLLMContainer, model string)
 	return result
 }
 
+// staleCreatedDownloadAge is how long a download container may sit in the
+// "created" state before it is treated as an orphan of a failed start rather
+// than a download that is about to begin.
+const staleCreatedDownloadAge = 2 * time.Minute
+
 func isDownloadRunning(vc managedVLLMContainer) bool {
+	if vc.state == "created" && isStaleCreatedContainer(vc, time.Now()) {
+		return false
+	}
 	return vc.state == "running" || vc.state == "created" || vc.state == "restarting"
+}
+
+// isStaleCreatedContainer reports whether a container has been in the
+// "created" state for longer than staleCreatedDownloadAge.
+func isStaleCreatedContainer(vc managedVLLMContainer, now time.Time) bool {
+	if vc.state != "created" {
+		return false
+	}
+	created, err := time.Parse(time.RFC3339Nano, vc.metadata.Created)
+	if err != nil {
+		return false
+	}
+	return now.Sub(created) > staleCreatedDownloadAge
 }
 
 // downloadContainerForModel returns the name of a still-running download
@@ -388,7 +409,7 @@ func DownloadModel(model string, hfCache string, hfToken string) (string, error)
 		return "", AlreadyDownloadedError{Model: model, Bytes: size}
 	}
 
-	containers, err := snapshotManagedVLLMContainers()
+	containers, err := snapshotManagedContainersFn()
 	if err != nil {
 		return "", fmt.Errorf("failed to verify download containers before downloading model: %v", err)
 	}
@@ -502,6 +523,14 @@ func DownloadModel(model string, hfCache string, hfToken string) (string, error)
 
 		logDockerAPI("container start", created.ID)
 		if _, err := cli.ContainerStart(ctx, created.ID, dockerclient.ContainerStartOptions{}); err != nil {
+			// Remove the never-started container: left in "created" it
+			// would block download, start and delete of this model.
+			logDockerAPI("container remove", created.ID, "force=true")
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), execTimeoutShort)
+			defer cancel()
+			if _, removeErr := cli.ContainerRemove(cleanupCtx, created.ID, dockerclient.ContainerRemoveOptions{Force: true}); removeErr != nil {
+				return fmt.Errorf("%v (cleanup of %s failed: %v)", err, created.ID, removeErr)
+			}
 			return err
 		}
 		containerID = created.ID

@@ -137,9 +137,12 @@ func FetchHFModelInfo(model string, hfToken string) (HFModelInfo, error) {
 type HFInfoSource func() (HFModelInfo, error)
 
 // LazyHFInfo fetches on first use and reuses the result.
+// fetchHFModelInfoFn is a seam so tests don't reach the Hugging Face Hub.
+var fetchHFModelInfoFn = FetchHFModelInfo
+
 func LazyHFInfo(model string, hfToken string) HFInfoSource {
 	return sync.OnceValues(func() (HFModelInfo, error) {
-		return FetchHFModelInfo(model, hfToken)
+		return fetchHFModelInfoFn(model, hfToken)
 	})
 }
 
