@@ -59,10 +59,11 @@ func newCLICommand(out io.Writer, errOut io.Writer) *cobra.Command {
 	cmd.Flags().Bool("dashboard", false, "run the web dashboard")
 	cmd.Flags().String("port", defaultDashboardPort, "dashboard port")
 	cmd.Flags().String("host", "127.0.0.1", "dashboard host bind IP")
-	cmd.Flags().Bool("https", false, "enable HTTPS with local server.crt/server.key")
+	cmd.Flags().Bool("https", false, httpsFlagUsage)
 	cmd.Flags().Bool("no-proxy", false, "disable the /v1/ proxy gateway in dashboard mode")
 	cmd.Flags().Bool("monitoring", false, "sync vLLM Prometheus targets while the dashboard is running")
 	cmd.Flags().String("monitoring-targets-file", defaultMonitoringTargetsPath(), "Prometheus file-SD targets file for vLLM metrics")
+	cmd.Flags().Bool("insecure-no-auth", false, insecureNoAuthFlagUsage)
 	cmd.PersistentFlags().BoolVar(&opts.JSON, "json", false, "print JSON output")
 	cmd.AddCommand(
 		newGPUCommand(opts),

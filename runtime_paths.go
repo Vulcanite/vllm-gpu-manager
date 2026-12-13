@@ -69,3 +69,9 @@ func defaultMonitoringTargetsPath() string {
 func ensureRuntimeDir(path string, mode os.FileMode) error {
 	return os.MkdirAll(filepath.Dir(path), mode)
 }
+
+// Usage strings shared by the dashboard flag parser and the root --help.
+const (
+	httpsFlagUsage          = "enable HTTPS using <state dir>/certs/server.crt and server.key (a self-signed pair is generated if missing)"
+	insecureNoAuthFlagUsage = "allow a non-loopback --host without VLLM_MANAGER_PASSWORD (anyone who can reach the port controls Docker)"
+)
