@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -395,8 +397,39 @@ func getSettingsStatus() SettingsStatus {
 	}
 }
 
+// dockerHubVLLMTagsURL is the Docker Hub tags endpoint used to check that a
+// configured vllm/vllm-openai tag exists. A package var so tests can stub it.
+var dockerHubVLLMTagsURL = "https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/"
+
+const dockerHubTagCheckTimeout = 5 * time.Second
+
+// checkVLLMImageTagExists returns an error only when Docker Hub positively
+// says the tag doesn't exist (404). Any other outcome (timeout, network error,
+// 5xx, rate limit) means "could not verify" and is not an error.
+func checkVLLMImageTagExists(tag string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), dockerHubTagCheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubVLLMTagsURL+url.PathEscape(tag)+"/", nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return newAppError(http.StatusBadRequest, "Docker image tag %q does not exist on Docker Hub for vllm/vllm-openai", tag)
+	}
+	return nil
+}
+
+// updateSettings validates and applies a settings change in two phases. All
+// slow I/O (Docker Hub, Docker, filesystem) happens first without the settings
+// lock; the change is then applied to a fresh copy read from disk under the
+// lock, so proxy users, keys or routes changed concurrently are not reverted.
 func updateSettings(req SettingsUpdate) (Settings, error) {
-	current := getSettings()
+	// Phase 1: validation and slow I/O, no lock held.
 	hfCache := api.NormalizeHFHome(req.HFCache)
 	if hfCache == "" {
 		return Settings{}, newAppError(http.StatusBadRequest, "Cache directory is required")
@@ -416,16 +449,8 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		}
 		if named.Name() == "docker.io/vllm/vllm-openai" {
 			if tagged, ok := named.(reference.Tagged); ok {
-				tag := tagged.Tag()
-
-				url := fmt.Sprintf("https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/%s/", tag)
-				client := &http.Client{Timeout: 5 * time.Second}
-				resp, err := client.Get(url)
-				if err == nil {
-					defer resp.Body.Close()
-					if resp.StatusCode == http.StatusNotFound {
-						return Settings{}, newAppError(http.StatusBadRequest, "Docker image tag %q does not exist on Docker Hub for vllm/vllm-openai", tag)
-					}
+				if err := checkVLLMImageTagExists(tagged.Tag()); err != nil {
+					return Settings{}, err
 				}
 			}
 		}
@@ -456,7 +481,8 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		return Settings{}, newAppError(http.StatusBadRequest, "Cache directory does not exist or is not a folder: %s", hfCache)
 	}
 
-	if hfCache != current.HFCache {
+	before := getSettings()
+	if hfCache != before.HFCache {
 		containerNames, err := api.GetVLLMContainerNames()
 		if err != nil {
 			return Settings{}, newAppError(http.StatusInternalServerError, "failed to inspect vLLM containers: %v", err)
@@ -466,9 +492,17 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		}
 	}
 
+	// Phase 2: apply to the latest settings under the lock.
+	settingsCacheMu.Lock()
+	defer settingsCacheMu.Unlock()
+	refreshSettingsCacheFromDiskIfPresentLocked()
+	if hfCache != before.HFCache && settingsCache.HFCache != before.HFCache {
+		return Settings{}, newAppError(http.StatusConflict, "settings changed, retry")
+	}
 	// Start from a full copy so fields this request doesn't touch (including
 	// ones added later) are preserved rather than reset to zero values.
-	s := cloneSettings(current)
+	s := cloneSettings(settingsCache)
+	applyProxyRequestCounts(s.ProxyUsers)
 	s.HFCache = hfCache
 	if req.VLLMImage != nil {
 		s.VLLMImage = *req.VLLMImage
@@ -498,7 +532,7 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		s.HFHubOffline = *req.HFHubOffline
 	}
 
-	if err := saveSettings(s); err != nil {
+	if err := saveSettingsLocked(s); err != nil {
 		return Settings{}, newAppError(http.StatusInternalServerError, "failed to save settings: %v", err)
 	}
 	return s, nil
