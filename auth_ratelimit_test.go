@@ -65,3 +65,16 @@ func TestSuccessfulLoginClearsAttempts(t *testing.T) {
 		t.Fatalf("after success, next failure status=%d, want 401", code)
 	}
 }
+
+func TestLoginRejectsOversizedBody(t *testing.T) {
+	t.Setenv("VLLM_MANAGER_PASSWORD", "pw")
+	resetSettingsCache(t, Settings{HFCache: t.TempDir()}, true)
+	mux, _ := newDashboardMuxWithOptions(dashboardOptions{})
+	body := `{"password":"` + strings.Repeat("a", 2<<20) + `"}`
+	req := newLocalRequest(http.MethodPost, "/api/auth/login", strings.NewReader(body))
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status=%d, want 413", rr.Code)
+	}
+}

@@ -261,10 +261,20 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	writeJSONError(w, status, err.Error())
 }
 
+// maxJSONBodyBytes caps dashboard API request bodies (the /v1 proxy has its
+// own, configurable limit and does not use decodeJSONBody).
+const maxJSONBodyBytes = 1 << 20
+
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, value interface{}) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d bytes", maxJSONBodyBytes))
+			return false
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return false
 	}
