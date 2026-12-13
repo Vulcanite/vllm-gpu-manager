@@ -56,4 +56,4 @@ npm run docs:build
 1. **Keep Pull Requests Focused**: Target a specific feature, bug fix, or documentation improvement.
 2. **Add Tests**: Include unit tests in `api/` or root `*_test.go` files covering new logic or bug reproductions.
 3. **Preserve Compatibility**: Ensure CLI flag syntax and REST API schemas remain backwards compatible.
-4. **License Compliance**: Dependencies must be compatible with the **Apache-2.0** license. Run `./scripts/check-licenses.sh` to verify.
+4. **License Compliance**: Dependencies must be compatible with the **Apache-2.0** license. Run `./scripts/check-licenses.sh` to verify. After adding, removing or upgrading a Go module or frontend dependency, run `./scripts/gen-notices.sh` (after `npm --prefix frontend ci`) and commit the regenerated `THIRD_PARTY_NOTICES.md`; the license check fails when it is stale.
