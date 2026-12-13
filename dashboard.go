@@ -199,7 +199,7 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 				return
 			}
 
-			if _, err := updateSettings(SettingsUpdate{
+			saved, err := updateSettings(SettingsUpdate{
 				HFCache:                 req.HFCache,
 				HFToken:                 req.HFToken,
 				ClearHFToken:            req.ClearHFToken,
@@ -211,11 +211,14 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 				HFHubOffline:            req.HFHubOffline,
 				VLLMImage:               req.VLLMImage,
 				ServerBindIP:            req.ServerBindIP,
-			}); err != nil {
+			})
+			if err != nil {
 				writeAPIError(w, err)
 				return
 			}
-			writeJSON(w, map[string]string{"status": "success"})
+			// hf_cache is the normalized path that was saved, so the UI can
+			// report it when it differs from what was entered.
+			writeJSON(w, map[string]string{"status": "success", "hf_cache": saved.HFCache})
 			return
 		}
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

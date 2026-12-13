@@ -65,7 +65,7 @@ Return real-time telemetry from `nvidia-smi`.
 Read Hugging Face cache configuration, secret statuses, disk usage, and host RAM.
 
 ### `POST /api/settings`
-Update Hugging Face cache path or token secrets.
+Update Hugging Face cache path or token secrets. Returns `{"status": "success", "hf_cache": "<path>"}`, where `hf_cache` is the path as saved after normalization (for example a trailing `/hub` is removed).
 
 ---
 

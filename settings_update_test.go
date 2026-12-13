@@ -1,12 +1,16 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"vllm-manager/internal/fakedocker"
 )
 
 func TestUpdateSettingsPreservesProxyMaxBodyBytes(t *testing.T) {
@@ -137,5 +141,28 @@ func TestUpdateSettingsRejectsUnsafeHFCache(t *testing.T) {
 		if _, err := updateSettings(SettingsUpdate{HFCache: dir}); err == nil {
 			t.Errorf("updateSettings(hf_cache=%q) error=nil, want rejection", dir)
 		}
+	}
+}
+
+func TestSettingsPostReturnsNormalizedHFCache(t *testing.T) {
+	t.Setenv("VLLM_MANAGER_PASSWORD", "")
+	t.Chdir(t.TempDir())
+	fakedocker.New(t)
+	resetSettingsCache(t, Settings{HFCache: t.TempDir()}, true)
+	target := t.TempDir()
+	mux, _ := newDashboardMuxWithOptions(dashboardOptions{})
+
+	body := strings.NewReader(`{"hf_cache":"` + target + `/hub/"}`)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, newLocalRequest(http.MethodPost, "/api/settings", body))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp map[string]string
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["status"] != "success" || resp["hf_cache"] != target {
+		t.Fatalf("response=%v, want status success and hf_cache %q", resp, target)
 	}
 }

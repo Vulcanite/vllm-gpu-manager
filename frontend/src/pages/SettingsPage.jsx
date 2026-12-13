@@ -99,10 +99,12 @@ export const SettingsPage = ({ fetchData, notify, proxyEnabled = false }) => {
   const saveAndRefresh = async (payload, successMessage) => {
     setSaving(true);
     try {
-      await saveSettings(payload);
+      const saveResponse = await saveSettings(payload);
       const response = await getSettings();
       applySettingsData(response.data);
-      notify(successMessage);
+      // The server normalizes hf_cache; report the path it actually saved.
+      const savedHFCache = saveResponse?.data?.hf_cache ?? response.data?.hf_cache ?? '';
+      notify(typeof successMessage === 'function' ? successMessage(savedHFCache) : successMessage);
       fetchData();
     } catch (requestError) {
       notify(getErrorDetail(requestError, 'Error saving settings'), 'danger');
@@ -119,7 +121,9 @@ export const SettingsPage = ({ fetchData, notify, proxyEnabled = false }) => {
 
     await saveAndRefresh(
       payload,
-      requestedHFCache && requestedHFCache !== hfCache ? `Settings saved. Hugging Face cache path normalized to ${hfCache}.` : 'Settings saved successfully.',
+      (savedHFCache) => (requestedHFCache && savedHFCache && savedHFCache !== requestedHFCache
+        ? `Settings saved. Hugging Face cache path normalized to ${savedHFCache}.`
+        : 'Settings saved successfully.'),
     );
   };
 
