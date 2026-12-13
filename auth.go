@@ -59,7 +59,10 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-func (a *dashboardAuth) loginAttemptsExceeded(ip string) bool {
+// reserveLoginAttempt atomically checks the per-IP limit and records an
+// attempt, so concurrent requests can't all pass the check before any failure
+// is recorded. It returns false when the IP is over the limit.
+func (a *dashboardAuth) reserveLoginAttempt(ip string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
@@ -71,16 +74,19 @@ func (a *dashboardAuth) loginAttemptsExceeded(ip string) bool {
 			kept = append(kept, at)
 		}
 	}
-	a.loginAt[ip] = kept
-	return len(kept) >= loginRateLimitMax
+	if len(kept) >= loginRateLimitMax {
+		a.loginAt[ip] = kept
+		return false
+	}
+	a.loginAt[ip] = append(kept, now)
+	return true
 }
 
-func (a *dashboardAuth) recordLoginFailure(ip string) {
+// clearLoginAttempts forgets an IP's attempts after a successful login.
+func (a *dashboardAuth) clearLoginAttempts(ip string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	now := time.Now()
-	a.pruneLocked(now)
-	a.loginAt[ip] = append(a.loginAt[ip], now)
+	delete(a.loginAt, ip)
 }
 
 func (a *dashboardAuth) lookupSession(token string) bool {
@@ -179,7 +185,7 @@ func (a *dashboardAuth) loginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := clientIP(r)
-	if a.loginAttemptsExceeded(ip) {
+	if !a.reserveLoginAttempt(ip) {
 		writeJSONError(w, http.StatusTooManyRequests, "too many login attempts")
 		return
 	}
@@ -191,11 +197,11 @@ func (a *dashboardAuth) loginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(req.Password), []byte(a.password)) != 1 {
-		a.recordLoginFailure(ip)
 		writeJSONError(w, http.StatusUnauthorized, "Invalid Password")
 		return
 	}
 
+	a.clearLoginAttempts(ip)
 	if cookie, err := r.Cookie(authCookieName); err == nil {
 		a.deleteSession(cookie.Value)
 	}
