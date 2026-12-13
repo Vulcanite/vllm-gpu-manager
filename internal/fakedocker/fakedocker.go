@@ -5,6 +5,7 @@ package fakedocker
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -33,6 +34,9 @@ type Daemon struct {
 	containers map[string]*Container
 	calls      []string
 	nextID     int
+
+	// CreateBodies holds the decoded JSON body of every container create.
+	CreateBodies []map[string]any
 
 	// Hooks; nil means default behaviour.
 	StartErr     func(id string) (int, string)
@@ -121,14 +125,18 @@ func (fd *Daemon) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, items)
 	case r.Method == http.MethodPost && path == "/containers/create":
+		raw, _ := io.ReadAll(r.Body)
 		var body struct {
 			Image  string
 			Env    []string
 			Cmd    []string
 			Labels map[string]string
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.Unmarshal(raw, &body)
+		var generic map[string]any
+		_ = json.Unmarshal(raw, &generic)
 		fd.mu.Lock()
+		fd.CreateBodies = append(fd.CreateBodies, generic)
 		fd.nextID++
 		id := fmt.Sprintf("%064d", fd.nextID)
 		fd.containers[id] = &Container{ID: id, Name: r.URL.Query().Get("name"), State: "created", Labels: body.Labels, Env: body.Env, Cmd: body.Cmd, Created: time.Now()}

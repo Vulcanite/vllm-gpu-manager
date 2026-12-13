@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -124,6 +125,17 @@ func TestCheckVLLMImageTagExistsOnlyFailsOn404(t *testing.T) {
 	for _, status = range []int{http.StatusOK, http.StatusTooManyRequests, http.StatusInternalServerError} {
 		if err := checkVLLMImageTagExists("x"); err != nil {
 			t.Fatalf("status %d: error=%v, want nil (could not verify)", status, err)
+		}
+	}
+}
+
+func TestUpdateSettingsRejectsUnsafeHFCache(t *testing.T) {
+	t.Chdir(t.TempDir())
+	resetSettingsCache(t, Settings{HFCache: t.TempDir()}, true)
+	home, _ := os.UserHomeDir()
+	for _, dir := range []string{"/", "/etc", "/usr", "/lib64", "relative/cache", home} {
+		if _, err := updateSettings(SettingsUpdate{HFCache: dir}); err == nil {
+			t.Errorf("updateSettings(hf_cache=%q) error=nil, want rejection", dir)
 		}
 	}
 }

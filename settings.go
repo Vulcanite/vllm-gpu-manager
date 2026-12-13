@@ -403,6 +403,31 @@ func getSettingsStatus() SettingsStatus {
 	}
 }
 
+// protectedHFCacheDirs may not be used as the HF cache: it is bind-mounted
+// into containers (read-write for downloads), and deleting a cached model or
+// uninstalling would act on it.
+var protectedHFCacheDirs = map[string]bool{
+	"/": true, "/etc": true, "/usr": true, "/bin": true, "/sbin": true, "/boot": true,
+	"/proc": true, "/sys": true, "/dev": true, "/var": true, "/root": true, "/home": true,
+}
+
+func validateHFCachePath(path string) error {
+	if !filepath.IsAbs(path) {
+		return newAppError(http.StatusBadRequest, "Cache directory must be an absolute path: %s", path)
+	}
+	clean := filepath.Clean(path)
+	if protectedHFCacheDirs[clean] || (filepath.Dir(clean) == "/" && strings.HasPrefix(filepath.Base(clean), "lib")) {
+		return newAppError(http.StatusBadRequest, "Cache directory %s is a system directory; choose a dedicated folder such as ~/.cache/huggingface", clean)
+	}
+	if filepath.Dir(clean) == "/home" {
+		return newAppError(http.StatusBadRequest, "Cache directory %s is a home directory; choose a dedicated folder inside it", clean)
+	}
+	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == clean {
+		return newAppError(http.StatusBadRequest, "Cache directory %s is a home directory; choose a dedicated folder inside it", clean)
+	}
+	return nil
+}
+
 // dockerHubVLLMTagsURL is the Docker Hub tags endpoint used to check that a
 // configured vllm/vllm-openai tag exists. A package var so tests can stub it.
 var dockerHubVLLMTagsURL = "https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags/"
@@ -439,6 +464,9 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 	hfCache := api.NormalizeHFHome(req.HFCache)
 	if hfCache == "" {
 		return Settings{}, newAppError(http.StatusBadRequest, "Cache directory is required")
+	}
+	if err := validateHFCachePath(hfCache); err != nil {
+		return Settings{}, err
 	}
 	vllmAPIKey, err := normalizeVLLMAPIKey(req.VLLMAPIKey)
 	if err != nil {

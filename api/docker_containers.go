@@ -1445,9 +1445,29 @@ func StartModel(cfg LaunchConfig) error {
 	})
 }
 
-func startManagedServerContainer(args startManagedServerArgs) error {
-	env := []string{"HF_HOME=/hf_cache"}
+// serverShmSizeBytes sizes /dev/shm for serving containers instead of
+// sharing the host IPC namespace. vLLM's multi-GPU docs use --shm-size=16G.
+const serverShmSizeBytes = 16 << 30
 
+// serverCacheBind mounts the HF cache read-only when HF_HUB_OFFLINE is set:
+// with every file cached, vLLM (v0.23.0) and huggingface_hub only read it
+// (the weight-loading file lock goes to the temp dir). Online, vLLM may
+// download missing files at start, so the mount stays read-write.
+func serverCacheBind(hfCache string, hfHubOffline bool) string {
+	if hfHubOffline {
+		return fmt.Sprintf("%s:/hf_cache:ro", hfCache)
+	}
+	return fmt.Sprintf("%s:/hf_cache", hfCache)
+}
+
+// serverContainerEnv is the environment for a serving container. With a
+// read-only cache, transformers' dynamic-module cache (used by
+// trust_remote_code models, default $HF_HOME/modules) moves to /tmp.
+func serverContainerEnv(args startManagedServerArgs) []string {
+	env := []string{"HF_HOME=/hf_cache"}
+	if args.hfHubOffline {
+		env = append(env, "HF_MODULES_CACHE=/tmp/hf_modules")
+	}
 	if args.hfToken != "" {
 		env = append(env, fmt.Sprintf("HF_TOKEN=%s", args.hfToken))
 	}
@@ -1457,12 +1477,16 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 	if args.hfHubOffline {
 		env = append(env, "HF_HUB_OFFLINE=1")
 	}
+	return append(env, vllmAPIKeyEnv(args.effectiveAPIKey)...)
+}
+
+func startManagedServerContainer(args startManagedServerArgs) error {
+	env := serverContainerEnv(args)
 
 	// Warn if the configured image is not present locally.
 	checkVLLMImageExists()
 
 	cmd := buildVLLMServeArgs(args.launchSpec)
-	env = append(env, vllmAPIKeyEnv(args.effectiveAPIKey)...)
 
 	return withDockerClient(execTimeoutStart, func(ctx context.Context, cli *dockerclient.Client) error {
 		if err := ensureDockerImage(ctx, cli, VLLMImage); err != nil {
@@ -1474,12 +1498,12 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 		logArgs := []string{
 			args.containerName,
 			"image=" + VLLMImage,
-			"ipc=host",
+			"shm-size=16g",
 			"runtime=nvidia",
 			"gpus=" + args.gpuFlag,
 			"ports=" + args.hostBindAddr.String() + ":" + portStr + ":" + portStr,
 			"network=bridge",
-			"bind=" + fmt.Sprintf("%s:/hf_cache", args.hfCache),
+			"bind=" + serverCacheBind(args.hfCache, args.hfHubOffline),
 			"cmd=" + strings.Join(cmd, " "),
 		}
 		if len(ulimits) > 0 {
@@ -1513,11 +1537,11 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 				ExposedPorts: exposedPorts,
 			},
 			HostConfig: &container.HostConfig{
-				IpcMode:      container.IPCModeHost,
+				ShmSize:      serverShmSizeBytes,
 				Runtime:      "nvidia",
 				NetworkMode:  networkMode,
 				PortBindings: portBinding,
-				Binds:        []string{fmt.Sprintf("%s:/hf_cache", args.hfCache)},
+				Binds:        []string{serverCacheBind(args.hfCache, args.hfHubOffline)},
 				Resources: container.Resources{
 					DeviceRequests: []container.DeviceRequest{dockerDeviceRequest(args.gpuFlag)},
 					Ulimits:        ulimits,
