@@ -194,6 +194,8 @@ To run on a trusted network without a password anyway, pass `--insecure-no-auth`
 
 Without a password, the dashboard API only answers requests addressed to `localhost` or an IP address. This blocks DNS rebinding, where a web page you visit points its own hostname at `127.0.0.1`. To reach a password-less dashboard by hostname, list it in `VLLM_MANAGER_ALLOWED_HOSTS` (comma-separated).
 
+Browser API calls are accepted only from the dashboard's own origin. To let a UI served from another origin call the API, list that exact origin in `VLLM_MANAGER_ALLOWED_ORIGINS` (comma-separated, e.g. `http://localhost:5173`).
+
 Dashboard HTTP is the default. Add `--https` to serve the dashboard with generated self-signed TLS files (`certs/server.crt` and `certs/server.key` for portable runs):
 
 ```bash

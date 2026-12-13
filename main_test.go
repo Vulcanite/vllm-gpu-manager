@@ -742,11 +742,53 @@ func TestIsAllowedOrigin(t *testing.T) {
 	if !isAllowedOrigin("http://example.test:9090", "example.test:9090") {
 		t.Fatal("same host origin was rejected")
 	}
-	if !isAllowedOrigin("http://localhost:5173", "example.test:9090") {
-		t.Fatal("localhost origin was rejected")
+	if isAllowedOrigin("http://localhost:5173", "example.test:9090") {
+		t.Fatal("other localhost origin was allowed")
 	}
 	if isAllowedOrigin("http://evil.test", "example.test:9090") {
 		t.Fatal("untrusted origin was allowed")
+	}
+}
+
+func TestCorsMiddlewareOriginRules(t *testing.T) {
+	t.Setenv("VLLM_MANAGER_ALLOWED_ORIGINS", "http://allowed.test:3000")
+	handler := corsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	cases := []struct {
+		name    string
+		method  string
+		host    string
+		origin  string
+		referer string
+		want    int
+	}{
+		{"same origin GET", http.MethodGet, "localhost:9090", "http://localhost:9090", "", http.StatusNoContent},
+		{"other localhost port", http.MethodGet, "localhost:9090", "http://localhost:8888", "", http.StatusForbidden},
+		{"other loopback IP", http.MethodGet, "localhost:9090", "http://127.0.0.1:8888", "", http.StatusForbidden},
+		{"allowlisted origin", http.MethodGet, "localhost:9090", "http://allowed.test:3000", "", http.StatusNoContent},
+		{"POST without origin or referer", http.MethodPost, "localhost:9090", "", "", http.StatusForbidden},
+		{"POST with foreign referer", http.MethodPost, "localhost:9090", "", "http://localhost:8888/page", http.StatusForbidden},
+		{"POST with same-origin referer", http.MethodPost, "localhost:9090", "", "http://localhost:9090/settings", http.StatusNoContent},
+		{"same origin POST", http.MethodPost, "localhost:9090", "http://localhost:9090", "", http.StatusNoContent},
+		{"GET without origin", http.MethodGet, "localhost:9090", "", "", http.StatusNoContent},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/api/settings", nil)
+			req.Host = tc.host
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.referer != "" {
+				req.Header.Set("Referer", tc.referer)
+			}
+			rr := httptest.NewRecorder()
+			handler(rr, req)
+			if rr.Code != tc.want {
+				t.Fatalf("status=%d, want %d", rr.Code, tc.want)
+			}
+		})
 	}
 }
 
@@ -1366,9 +1408,14 @@ func TestUpdateSettingsRejectsNonExistentTag(t *testing.T) {
 
 // newLocalRequest is httptest.NewRequest addressed to localhost: without a
 // dashboard password the API rejects other Host headers (DNS rebinding guard).
+// newLocalRequest builds a same-origin dashboard request, as the browser UI
+// would send it (with an Origin header on state-changing methods).
 func newLocalRequest(method, target string, body io.Reader) *http.Request {
 	req := httptest.NewRequest(method, target, body)
 	req.Host = "localhost"
+	if !isSafeMethod(method) {
+		req.Header.Set("Origin", "http://localhost")
+	}
 	return req
 }
 
