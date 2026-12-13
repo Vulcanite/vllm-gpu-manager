@@ -9,7 +9,11 @@ import (
 	dockerclient "github.com/moby/moby/client"
 )
 
-const gpuProbeImage = "alpine:latest"
+// helperImage is the small image used for the doctor's GPU probe and for
+// cache deletion, pinned by digest so it can't change under us.
+const helperImage = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
+
+const gpuProbeImage = helperImage
 
 func CheckDockerAPI() error {
 	if err := withDockerClient(execTimeoutShort, func(context.Context, *dockerclient.Client) error { return nil }); err != nil {

@@ -49,7 +49,7 @@ func newCLICommand(out io.Writer, errOut io.Writer) *cobra.Command {
 				}
 			}
 			if commandRequiresOperationalPreflight(cmd) {
-				return operationalPreflight()
+				return commandPreflight(commandNeedsGPU(cmd))
 			}
 			return nil
 		},

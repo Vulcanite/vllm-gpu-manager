@@ -244,16 +244,16 @@ func DeleteDownloadedModel(model string, hfCache string) error {
 	}
 
 	if err := withDockerClient(execTimeoutStart, func(ctx context.Context, cli *dockerclient.Client) error {
-		if err := ensureDockerImage(ctx, cli, "alpine"); err != nil {
-			return fmt.Errorf("failed to ensure alpine image: %v", err)
+		if err := ensureDockerImage(ctx, cli, helperImage); err != nil {
+			return fmt.Errorf("failed to ensure helper image %s: %v", helperImage, err)
 		}
 
 		containerName := fmt.Sprintf("vllm-cache-delete-%s-%d", SanitizeDockerNamePart(modelDirName), time.Now().Unix())
-		logDockerAPI("container create", containerName, "image=alpine", "bind="+fmt.Sprintf("%s:/target", hubPath))
+		logDockerAPI("container create", containerName, "image="+helperImage, "bind="+fmt.Sprintf("%s:/target", hubPath))
 		created, err := cli.ContainerCreate(ctx, dockerclient.ContainerCreateOptions{
 			Name: containerName,
 			Config: &container.Config{
-				Image: "alpine",
+				Image: helperImage,
 				Cmd:   []string{"rm", "-rf", "/target/" + modelDirName},
 			},
 			HostConfig: &container.HostConfig{

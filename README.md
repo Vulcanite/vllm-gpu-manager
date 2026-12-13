@@ -97,7 +97,7 @@ go test ./...
 CGO_ENABLED=0 go build -trimpath -o vllm-manager .
 ```
 
-The optional Alpine helper image is not a prerequisite. The manager pulls it automatically when a GPU runtime probe or cache deletion first needs it.
+The optional Alpine helper image (`alpine:3.22`, pinned by digest) is not a prerequisite. The manager pulls it automatically when a GPU runtime probe or cache deletion first needs it.
 
 ## Installation
 
@@ -223,7 +223,7 @@ Run host checks before setup or after driver/Docker changes:
 
 `doctor` checks Linux, `nvidia-smi`, visible NVIDIA GPUs, driver-supported CUDA, Docker access, NVIDIA container runtime signals, Hugging Face cache access, and dashboard TLS files. The host CUDA toolkit (`nvcc`) is reported when present but remains optional for Docker-based serving.
 
-Dashboard startup and operational `gpu`, `model`, and `cache` commands run strict prerequisite checks first. They require Linux, at least one visible NVIDIA GPU, Docker API access, a successful short-lived Docker GPU provisioning probe, and a readable/writable Hugging Face cache. Help, version, doctor, settings, and service configuration remain available for diagnosis or repair. A missing local vLLM image is only a warning because Docker can pull it on first use.
+Dashboard startup runs strict prerequisite checks first (the same checks as `vllm-manager doctor`): Linux, at least one visible NVIDIA GPU, Docker API access, a successful short-lived Docker GPU provisioning probe, and a readable/writable Hugging Face cache. Operational `gpu`, `model`, and `cache` commands run a lighter check that starts no containers: the Docker API must answer, and for `gpu` commands and `model start`/`model restart`, `nvidia-smi` must run. Help, version, doctor, settings, and service configuration remain available for diagnosis or repair. A missing local vLLM image is only a warning because Docker can pull it on first use.
 
 Then open:
 
