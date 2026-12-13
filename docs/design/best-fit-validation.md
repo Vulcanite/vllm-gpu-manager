@@ -1,10 +1,14 @@
+---
+title: Best fit single-GPU validation
+---
+
 # Best fit: single-GPU validation
 
-Date: 2026-12-08. Scope: PR #18, including the server/download classification correction discovered during this test.
+Validated against v1.2.0 Best fit, including the server/download classification correction discovered during this test.
 
 ## Environment
 
-- WSL2, NVIDIA GeForce RTX 4060 Laptop GPU, 8,188 MiB VRAM; driver 617.14.
+- One consumer NVIDIA GPU with 8,188 MiB VRAM.
 - Docker Engine 29.6.2; GPU access verified using the existing CUDA probe image.
 - Local image: `vllm/vllm-openai:v0.23.0`.
 - Image ID: `sha256:6d8429e38e3747723ca07ee1b17972e09bb9c51c4032b266f24fb1cc3b22ed8f`.
@@ -43,4 +47,4 @@ The server reached `/v1/models` readiness and successfully answered a chat-compl
 
 This validates one cached dense model on one GPU. Multi-GPU operation, larger model/VRAM boundaries, other architectures/precisions, sustained concurrency, and manual browser/screen-reader acceptance are **not** hardware-validated here. Existing synthetic tests cover additional placement/capacity boundaries. Reserve constants were not reduced or generalized from this single successful result.
 
-Local detailed evidence: `/tmp/vllm-best-fit-validation-o9snhnnc/` contains `summary.json`, requests/results, vLLM startup logs, and the inference response. These temporary logs are not required at runtime and are not committed. Earlier failed test attempts also cleaned up their own containers.
+Raw evidence (startup logs, request/response captures) was kept locally and is not committed.
