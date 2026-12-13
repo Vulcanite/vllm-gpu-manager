@@ -19,12 +19,9 @@ import TabItem from '@theme/TabItem';
 
 ### Set up Docker GPU access
 
-If `docker run --gpus all ...` does not work yet, install the NVIDIA Container Toolkit. On Ubuntu/Debian:
+If Docker Engine is not installed yet, follow Docker's official instructions for your distribution: [Install Docker Engine](https://docs.docker.com/engine/install/). Then, if `docker run --gpus all ...` does not work yet, install the NVIDIA Container Toolkit. On Ubuntu/Debian:
 
 ```bash
-curl -fsSL https://get.docker.com | sh
-sudo systemctl enable --now docker
-
 curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
 curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | \
   sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | \
@@ -79,8 +76,10 @@ cd vllm-gpu-manager
 go test ./...
 CGO_ENABLED=0 go build -trimpath -o vllm-manager .
 
-# Optional: install to /usr/local/bin with a systemd service
-sudo ./scripts/install.sh
+# Optional: install to /usr/local/bin with a systemd service.
+# Run as your normal user: the script builds and tests unprivileged
+# and uses sudo only for the install steps.
+./scripts/install.sh
 ```
 
 </TabItem>
@@ -110,11 +109,19 @@ Example output (sample data):
 | :--- | :--- | :--- |
 | PASS | Operating system | linux |
 | PASS | nvidia-smi | nvidia-smi found |
-| PASS | NVIDIA driver CUDA | Driver 550.90.07; CUDA 12.4 |
+| PASS | NVIDIA driver CUDA | driver 550.90.07; CUDA 12.4 |
 | PASS | NVIDIA GPUs | 2 GPU(s) detected; first compute capability 8.9 |
 | PASS | Docker CLI | docker CLI found |
 | PASS | Docker API | Docker API ping succeeded |
-| PASS | Docker NVIDIA runtime | Short-lived GPU test container succeeded |
-| PASS | Hugging Face cache | Directory is readable and writable |
+| PASS | NVIDIA Container Toolkit | Docker runtime "nvidia" is configured |
+| PASS | Docker GPU access | short-lived GPU device request succeeded |
+| WARN | CUDA toolkit | nvcc not found; host CUDA toolkit is optional for Docker-based serving |
+| PASS | HF cache path | /var/lib/vllm-manager/.cache/huggingface |
+| PASS | HF cache writable | cache directory is writable |
+| PASS | HF cache free space | 812.40 GiB available |
+| PASS | vLLM image | vllm/vllm-openai:v0.23.0 is available locally |
+| PASS | Model server exposure | model servers bind to 127.0.0.1 |
+| PASS | settings.json permissions | mode -rw------- |
+| PASS | dashboard TLS files | not present; only needed when starting dashboard with --https |
 
 The dashboard and the `gpu`, `model` and `cache` commands run the same checks before they start, and stop if a required one fails. `help`, `version`, `doctor`, `settings` and `service` always run, so you can repair a broken setup.
