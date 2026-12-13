@@ -697,12 +697,13 @@ func checkGPUOverlap(active []ActiveModel, requestedIDs []int, totalGPUs int, re
 		}
 	}
 
-	// Accumulate mem_util already committed per GPU across running model containers.
+	// Accumulate mem_util already committed per GPU across server containers
+	// that occupy their GPUs (running, restarting or paused, as in Best fit).
 	// Download containers have no GPU allocation and are excluded by the caller via
 	// the isDownloadContainer check in GetActiveModels.
 	committedUtil := make(map[int]float64, totalGPUs)
 	for _, m := range active {
-		if strings.ToLower(m.State) != "running" {
+		if !occupiesGPUs(m.State) {
 			continue
 		}
 
@@ -717,11 +718,12 @@ func checkGPUOverlap(active []ActiveModel, requestedIDs []int, totalGPUs int, re
 		}
 	}
 
-	// Check every requested GPU: committed + new must not exceed 1.0
+	// Check every requested GPU: committed + new must leave Best fit's host
+	// reserve free.
 	var overloaded []string
 	for id := range requested {
 		combined := committedUtil[id] + requestedMemUtil
-		if combined > 1.0 {
+		if combined > maxCombinedGPUUtilization+1e-9 {
 			overloaded = append(overloaded,
 				fmt.Sprintf("GPU %d (already %.0f%% committed, adding %.0f%% would reach %.0f%%)",
 					id,
@@ -735,7 +737,8 @@ func checkGPUOverlap(active []ActiveModel, requestedIDs []int, totalGPUs int, re
 	if len(overloaded) > 0 {
 		sort.Strings(overloaded)
 		return validationError(
-			"combined GPU memory utilization would exceed 100%% on: %s — stop existing containers or lower mem_util",
+			"combined GPU memory utilization would exceed %.0f%% on: %s — stop existing containers or lower mem_util",
+			maxCombinedGPUUtilization*100,
 			strings.Join(overloaded, "; "),
 		)
 	}
