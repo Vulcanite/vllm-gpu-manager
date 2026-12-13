@@ -1,6 +1,6 @@
 services:
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     container_name: vllm-manager-prometheus
     network_mode: host
     restart: unless-stopped
@@ -27,7 +27,7 @@ services:
       - "127.0.0.1:${DCGM_PORT:-9400}"
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.4.0
     container_name: vllm-manager-grafana
     network_mode: host
     restart: unless-stopped
