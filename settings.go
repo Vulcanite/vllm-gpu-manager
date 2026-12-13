@@ -466,20 +466,10 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		}
 	}
 
-	s := Settings{
-		HFCache:                 hfCache,
-		HFToken:                 current.HFToken,
-		VLLMAPIKey:              current.VLLMAPIKey,
-		InferenceAPIKey:         current.InferenceAPIKey,
-		EnableCUDACompatibility: current.EnableCUDACompatibility,
-		HFHubOffline:            current.HFHubOffline,
-		RoutingTable:            current.RoutingTable,
-		ServerAPIKeys:           current.ServerAPIKeys,
-		ProxyUsers:              current.ProxyUsers,
-		Heartbeat:               current.Heartbeat,
-		VLLMImage:               current.VLLMImage,
-		ServerBindIP:            current.ServerBindIP,
-	}
+	// Start from a full copy so fields this request doesn't touch (including
+	// ones added later) are preserved rather than reset to zero values.
+	s := cloneSettings(current)
+	s.HFCache = hfCache
 	if req.VLLMImage != nil {
 		s.VLLMImage = *req.VLLMImage
 	}
