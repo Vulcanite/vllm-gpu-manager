@@ -1,6 +1,14 @@
 #!/bin/bash
+set -euo pipefail
+
+# Work from the directory holding this script (and the vllm-manager binary),
+# wherever it is called from, so the state, PID and log files always land
+# next to the binary.
+SCRIPT_PATH="$(readlink -f "$0")"
+cd "$(dirname "$SCRIPT_PATH")"
 
 STATE_FILE=".vllm-manager.state"
+PID_FILE=".vllm-manager.pid"
 PORT=9090
 PORT_SET=0
 HOST=""
@@ -99,6 +107,28 @@ for ((i = 0; i < ${#ARGS_INPUT[@]}; i++)); do
     esac
 done
 
+# managed_pid prints the PID recorded in $PID_FILE when that process is still
+# a running vllm-manager, and fails otherwise. Only the process this script
+# started is ever signalled; other vllm-manager processes (a systemd service,
+# another checkout) are left alone.
+managed_pid() {
+    local pid comm
+    [ -f "$PID_FILE" ] || return 1
+    pid="$(head -n 1 "$PID_FILE" 2>/dev/null || true)"
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    comm="$(ps -p "$pid" -o comm= 2>/dev/null || true)"
+    [ "$comm" = "vllm-manager" ] || return 1
+    echo "$pid"
+}
+
+write_pid_file() {
+    (
+        umask 077
+        echo "$1" > "$PID_FILE"
+    )
+}
+
 load_state_for_restart() {
     [ "$1" = "restart" ] || return 0
     [ -f "$STATE_FILE" ] || return 0
@@ -177,6 +207,8 @@ save_state() {
     local monitoring_value="$3"
     local monitoring_targets_file_value="$4"
     local insecure_no_auth_value="$5"
+    (
+    umask 077
     {
         echo "PORT=$PORT"
         echo "HOST=$HOST"
@@ -186,17 +218,20 @@ save_state() {
         echo "MONITORING_TARGETS_FILE=$monitoring_targets_file_value"
         echo "INSECURE_NO_AUTH=$insecure_no_auth_value"
     } > "$STATE_FILE"
+    )
     chmod 600 "$STATE_FILE"
 }
 
-load_state_for_restart "$1"
+COMMAND="${1:-}"
+load_state_for_restart "$COMMAND"
 
-case "$1" in
+case "$COMMAND" in
     start)
-        if pgrep -x "vllm-manager" > /dev/null; then
-            echo "Error: vllm-manager is already running."
+        if RUNNING_PID="$(managed_pid)"; then
+            echo "Error: vllm-manager is already running (PID: $RUNNING_PID)."
             exit 1
         fi
+        rm -f "$PID_FILE"
         
         # The password reaches the binary only through the environment,
         # never its argv, and is never written to the state file.
@@ -207,7 +242,8 @@ case "$1" in
             export VLLM_MANAGER_PASSWORD
             echo "Authentication enabled from VLLM_MANAGER_PASSWORD."
         elif [ "$ASK_PASSWORD" -eq 1 ] || { [ -t 0 ] && [ -n "$HOST" ] && [ "$HOST" != "127.0.0.1" ] && [ "$HOST" != "::1" ] && [ "$HOST" != "localhost" ] && [ -z "$INSECURE_NO_AUTH" ]; }; then
-            read -rs -p "Dashboard password: " PROMPTED_PASSWORD
+            PROMPTED_PASSWORD=""
+            read -rs -p "Dashboard password: " PROMPTED_PASSWORD || true
             echo
             if [ -z "$PROMPTED_PASSWORD" ]; then
                 echo "Error: empty password."
@@ -222,13 +258,13 @@ case "$1" in
             ARGS+=(--host "$HOST")
         fi
         NO_PROXY_ENABLED=""
-        if [ -n "$NO_PROXY" ] || [ "$VLLM_MANAGER_NO_PROXY" = "1" ] || [ "$VLLM_MANAGER_NO_PROXY" = "true" ]; then
+        if [ -n "$NO_PROXY" ] || [ "${VLLM_MANAGER_NO_PROXY:-}" = "1" ] || [ "${VLLM_MANAGER_NO_PROXY:-}" = "true" ]; then
             ARGS+=(--no-proxy)
             NO_PROXY_ENABLED=1
             echo "Proxy gateway disabled."
         fi
         HTTPS_ENABLED=""
-        if [ -n "$HTTPS" ] || [ "$VLLM_MANAGER_HTTPS" = "1" ] || [ "$VLLM_MANAGER_HTTPS" = "true" ]; then
+        if [ -n "$HTTPS" ] || [ "${VLLM_MANAGER_HTTPS:-}" = "1" ] || [ "${VLLM_MANAGER_HTTPS:-}" = "true" ]; then
             ARGS+=(--https)
             HTTPS_ENABLED=1
             echo "HTTPS enabled."
@@ -236,9 +272,9 @@ case "$1" in
         MONITORING_ENABLED=""
         ACTIVE_MONITORING_TARGETS_FILE="$MONITORING_TARGETS_FILE"
         if [ -z "$ACTIVE_MONITORING_TARGETS_FILE" ]; then
-            ACTIVE_MONITORING_TARGETS_FILE="$VLLM_MANAGER_MONITORING_TARGETS_FILE"
+            ACTIVE_MONITORING_TARGETS_FILE="${VLLM_MANAGER_MONITORING_TARGETS_FILE:-}"
         fi
-        if [ -n "$MONITORING" ] || [ "$VLLM_MANAGER_MONITORING" = "1" ] || [ "$VLLM_MANAGER_MONITORING" = "true" ]; then
+        if [ -n "$MONITORING" ] || [ "${VLLM_MANAGER_MONITORING:-}" = "1" ] || [ "${VLLM_MANAGER_MONITORING:-}" = "true" ]; then
             ARGS+=(--monitoring)
             MONITORING_ENABLED=1
             echo "Monitoring target sync enabled."
@@ -248,7 +284,7 @@ case "$1" in
             echo "Monitoring targets file: $ACTIVE_MONITORING_TARGETS_FILE"
         fi
         INSECURE_NO_AUTH_ENABLED=""
-        if [ -n "$INSECURE_NO_AUTH" ] || [ "$VLLM_MANAGER_INSECURE_NO_AUTH" = "1" ] || [ "$VLLM_MANAGER_INSECURE_NO_AUTH" = "true" ]; then
+        if [ -n "$INSECURE_NO_AUTH" ] || [ "${VLLM_MANAGER_INSECURE_NO_AUTH:-}" = "1" ] || [ "${VLLM_MANAGER_INSECURE_NO_AUTH:-}" = "true" ]; then
             ARGS+=(--insecure-no-auth)
             INSECURE_NO_AUTH_ENABLED=1
             echo "WARNING: --insecure-no-auth set; a non-loopback dashboard will run without a password."
@@ -263,40 +299,53 @@ case "$1" in
         echo "Starting vllm-manager on $DISPLAY_HOST:$PORT in the background..."
         nohup ./vllm-manager "${ARGS[@]}" > vllm-manager.log 2>&1 &
         DASHBOARD_PID=$!
+        write_pid_file "$DASHBOARD_PID"
         # The binary exits at once on a refused setup (for example a
         # non-loopback host without a password); report that instead of "Done".
         sleep 1
         if ! kill -0 "$DASHBOARD_PID" 2>/dev/null; then
             echo "Error: vllm-manager exited during startup:"
             tail -n 5 vllm-manager.log
+            rm -f "$PID_FILE"
             exit 1
         fi
         echo "Done! Server is running at $SCHEME://$DISPLAY_HOST:$PORT"
         echo "Logs: tail -f vllm-manager.log"
         ;;
     stop)
-        if pkill -x "vllm-manager"; then
-            echo "vllm-manager background process has been stopped."
+        if RUNNING_PID="$(managed_pid)"; then
+            kill "$RUNNING_PID"
+            for _ in {1..15}; do
+                managed_pid > /dev/null || break
+                sleep 1
+            done
+            if managed_pid > /dev/null; then
+                echo "Error: vllm-manager (PID: $RUNNING_PID) did not exit within 15 seconds."
+                exit 1
+            fi
+            rm -f "$PID_FILE"
+            echo "vllm-manager background process (PID: $RUNNING_PID) has been stopped."
         else
+            rm -f "$PID_FILE"
             echo "vllm-manager is not currently running."
         fi
         ;;
     status)
-        if pgrep -x "vllm-manager" > /dev/null; then
-            echo "vllm-manager is RUNNING (PID: $(pgrep -x vllm-manager))"
+        if RUNNING_PID="$(managed_pid)"; then
+            echo "vllm-manager is RUNNING (PID: $RUNNING_PID)"
         else
             echo "vllm-manager is STOPPED."
         fi
         ;;
     restart)
-        "$0" stop
+        "$SCRIPT_PATH" stop
         for _ in {1..15}; do
-            if ! pgrep -x "vllm-manager" > /dev/null; then
+            if ! managed_pid > /dev/null; then
                 break
             fi
             sleep 1
         done
-        if pgrep -x "vllm-manager" > /dev/null; then
+        if managed_pid > /dev/null; then
             echo "Error: vllm-manager did not stop in time; restart aborted."
             exit 1
         fi
@@ -328,7 +377,7 @@ case "$1" in
         if [ -n "$INSECURE_NO_AUTH" ]; then
             RESTART_ARGS+=(--insecure-no-auth)
         fi
-        "$0" "${RESTART_ARGS[@]}"
+        "$SCRIPT_PATH" "${RESTART_ARGS[@]}"
         ;;
     *)
         echo "Usage: $0 {start|stop|status|restart} [port] [--host <ip>] [--ask-password] [--no-proxy] [--https] [--monitoring] [--monitoring-targets-file <path>] [--insecure-no-auth]"

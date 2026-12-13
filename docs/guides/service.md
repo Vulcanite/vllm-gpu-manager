@@ -99,7 +99,7 @@ VLLM_MANAGER_PASSWORD='change-me' ./manager.sh start 8080 --host 0.0.0.0
 ./manager.sh stop
 ```
 
-Other options: `--no-proxy`, `--https`, `--monitoring` and `--monitoring-targets-file <path>`. The options (not the password) are saved in `.vllm-manager.state` (mode `0600`) so `restart` can reuse them; supply the password again through `VLLM_MANAGER_PASSWORD` or `--ask-password`. The password reaches the binary through its environment, never its command line. If the binary exits during start-up, for example on a non-loopback host without a password, `start` prints the end of `vllm-manager.log` and fails.
+Other options: `--no-proxy`, `--https`, `--monitoring` and `--monitoring-targets-file <path>`. The options (not the password) are saved in `.vllm-manager.state` (mode `0600`) so `restart` can reuse them; supply the password again through `VLLM_MANAGER_PASSWORD` or `--ask-password`. The password reaches the binary through its environment, never its command line. If the binary exits during start-up, for example on a non-loopback host without a password, `start` prints the end of `vllm-manager.log` and fails. It records the dashboard's PID in `.vllm-manager.pid` (mode `0600`), and `stop`, `status` and `restart` act only on that process, never on other `vllm-manager` processes such as the systemd service. The helper works from its own directory, so the state, PID and log files sit next to the binary wherever you call it from.
 
 </TabItem>
 </Tabs>

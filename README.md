@@ -253,7 +253,7 @@ When `--monitoring` is set without `--monitoring-targets-file`, a portable/sourc
 
 The dashboard password comes from `VLLM_MANAGER_PASSWORD` or, with `--ask-password` (or automatically for a non-loopback `--host` on a terminal), a hidden prompt. The helper passes it to the binary in the environment, never on its command line. A password given as a positional argument still works but is visible to other users in `ps`, and the helper warns about it.
 
-The helper writes `.vllm-manager.state` (mode `0600`) with the last port, host, no-proxy, HTTPS and monitoring flags and the monitoring targets file, so `./manager.sh restart` reuses them. It does not store the password: set `VLLM_MANAGER_PASSWORD` or pass `--ask-password` when restarting a password-protected dashboard.
+The helper writes `.vllm-manager.state` (mode `0600`) with the last port, host, no-proxy, HTTPS and monitoring flags and the monitoring targets file, so `./manager.sh restart` reuses them. It does not store the password: set `VLLM_MANAGER_PASSWORD` or pass `--ask-password` when restarting a password-protected dashboard. It records the dashboard's PID in `.vllm-manager.pid` (mode `0600`), and `stop`, `status` and `restart` act only on that process, never on other `vllm-manager` processes such as the systemd service. The helper works from its own directory, so the state, PID and log files sit next to the binary wherever you call it from.
 
 Dashboard mode handles `SIGINT` and `SIGTERM` with a graceful HTTP shutdown timeout, so in-flight API requests get a short window to finish during restarts.
 

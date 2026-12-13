@@ -6,6 +6,7 @@ test_qwen.py
 vllm-manager
 vllm-manager.log
 .vllm-manager.state
+.vllm-manager.pid
 *.log
 server.crt
 server.key
