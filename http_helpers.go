@@ -257,8 +257,9 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	if errors.As(err, &appErr) {
 		status = appErr.Status
 	}
-	log.Printf("[API] error: %s -> %d", redactSensitive(err.Error()), status)
-	writeJSONError(w, status, err.Error())
+	message := redactSensitive(err.Error())
+	log.Printf("[API] error: %s -> %d", message, status)
+	writeJSONError(w, status, message)
 }
 
 // maxJSONBodyBytes caps dashboard API request bodies (the /v1 proxy has its
