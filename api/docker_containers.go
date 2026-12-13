@@ -530,7 +530,10 @@ func GetManagedModelByContainerID(containerID string) (ActiveModel, bool, error)
 	if err != nil {
 		return ActiveModel{}, false, err
 	}
-	vc, found := findManagedContainer(containers, containerID)
+	vc, found, err := findManagedContainer(containers, containerID)
+	if err != nil {
+		return ActiveModel{}, false, err
+	}
 	if !found {
 		return ActiveModel{}, false, nil
 	}
@@ -538,15 +541,38 @@ func GetManagedModelByContainerID(containerID string) (ActiveModel, bool, error)
 	return model, ok, nil
 }
 
-// findManagedContainer locates a container in a snapshot by full ID, ID
-// prefix, or name.
-func findManagedContainer(containers []managedVLLMContainer, containerID string) (managedVLLMContainer, bool) {
+// minContainerIDPrefix is the shortest ID prefix findManagedContainer
+// accepts (Docker's own short IDs are 12 characters).
+const minContainerIDPrefix = 12
+
+// findManagedContainer locates a container in a snapshot. An exact name or
+// full ID wins; otherwise a unique ID prefix of at least 12 characters
+// matches. Empty input never matches, and a prefix that matches more than one
+// container is an error.
+func findManagedContainer(containers []managedVLLMContainer, containerID string) (managedVLLMContainer, bool, error) {
+	if containerID == "" {
+		return managedVLLMContainer{}, false, nil
+	}
 	for _, vc := range containers {
-		if vc.id == containerID || strings.HasPrefix(vc.id, containerID) || vc.name == containerID {
-			return vc, true
+		if vc.id == containerID || vc.name == containerID {
+			return vc, true, nil
 		}
 	}
-	return managedVLLMContainer{}, false
+	if len(containerID) < minContainerIDPrefix {
+		return managedVLLMContainer{}, false, nil
+	}
+	var match managedVLLMContainer
+	matches := 0
+	for _, vc := range containers {
+		if strings.HasPrefix(vc.id, containerID) {
+			match = vc
+			matches++
+		}
+	}
+	if matches > 1 {
+		return managedVLLMContainer{}, false, validationError("ambiguous container id %q matches %d containers", containerID, matches)
+	}
+	return match, matches == 1, nil
 }
 
 func GetActiveModels(vllmAPIKey, hfCache string) ([]ActiveModel, error) {
@@ -1652,7 +1678,10 @@ func RestartModel(containerID string) error {
 	if err != nil {
 		return fmt.Errorf("failed to inspect existing containers before restarting %s: %v", containerID, err)
 	}
-	target, ok := findManagedContainer(snapshot, containerID)
+	target, ok, err := findManagedContainer(snapshot, containerID)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return validationError("container %s is not managed by vllm-manager", containerID)
 	}
