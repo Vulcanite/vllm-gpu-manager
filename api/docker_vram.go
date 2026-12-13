@@ -15,6 +15,7 @@ import (
 
 type modelKVCacheEstimate struct {
 	Layers             int
+	AttentionHeads     int
 	KeyValueHeads      int
 	HeadDim            int
 	DTypeBytes         int
@@ -129,6 +130,38 @@ func (estimate modelKVCacheEstimate) bytesPerTokenPerGPU(tensorParallelSize int)
 		return 0, validationError("KV cache size estimate overflows uint64 before applying max_model_len; increase tensor_parallel_size or use a smaller model")
 	}
 	return value, nil
+}
+
+// tpHeadsCompatible applies vLLM's tensor-parallel head rules (v0.23.0,
+// ModelConfig.verify_with_parallel_config and QKVParallelLinear): attention
+// heads must divide evenly across ranks; KV heads must either divide evenly
+// (kv >= tp) or be replicated evenly (tp % kv == 0 when tp > kv). A
+// non-positive head count skips that part of the check.
+func tpHeadsCompatible(attnHeads, kvHeads, tp int) error {
+	if tp <= 0 {
+		return validationError("tensor_parallel_size must be positive")
+	}
+	if attnHeads > 0 && attnHeads%tp != 0 {
+		return validationError("num_attention_heads (%d) is not divisible by tensor_parallel_size (%d); vLLM will refuse to start", attnHeads, tp)
+	}
+	if kvHeads > 0 {
+		if kvHeads >= tp && kvHeads%tp != 0 {
+			return validationError("num_key_value_heads (%d) is not divisible by tensor_parallel_size (%d); vLLM will refuse to start", kvHeads, tp)
+		}
+		if kvHeads < tp && tp%kvHeads != 0 {
+			return validationError("tensor_parallel_size (%d) is not a multiple of num_key_value_heads (%d), so KV heads can't be replicated evenly; vLLM will refuse to start", tp, kvHeads)
+		}
+	}
+	return nil
+}
+
+// tpHeadsCompatible applies the package-level rule with the model's exemptions.
+func (estimate modelKVCacheEstimate) tpHeadsCompatible(attnHeads, tp int) error {
+	kvHeads := estimate.KeyValueHeads
+	if !estimate.requiresDivisibleKVHeads() {
+		kvHeads = 0
+	}
+	return tpHeadsCompatible(attnHeads, kvHeads, tp)
 }
 
 func (estimate modelKVCacheEstimate) requiresDivisibleKVHeads() bool {
@@ -434,6 +467,7 @@ func readModelKVCacheEstimate(data []byte) (modelKVCacheEstimate, error) {
 	}
 
 	estimate.Layers = layers
+	estimate.AttentionHeads = attentionHeads
 	estimate.KeyValueHeads = keyValueHeads
 	estimate.HeadDim = headDim
 	estimate.DTypeBytes = kvElementBytes(dtype)
@@ -642,17 +676,14 @@ func CheckModelFitsInVRAM(model string, hfCache string, selectedGPUs []GPUInfo, 
 		)
 	}
 
-	// Generic GQA/MQA models shard KV heads across TP ranks, so vLLM rejects
-	// non-divisible KV head counts. DeepSeek-V4 uses vLLM's MLA implementation
-	// and its configs intentionally report num_key_value_heads=1 even for
-	// multi-GPU tensor parallel launches.
-	if parallelismMode == ParallelismTensor && kvEstimateOK && estimate.requiresDivisibleKVHeads() && estimate.KeyValueHeads > 0 && estimate.KeyValueHeads%gpus != 0 {
-		return validationError(
-			"num_key_value_heads (%d) is not divisible by tensor_parallel_size (%d); vLLM will refuse to start — use a divisor of %d GPUs instead",
-			estimate.KeyValueHeads,
-			gpus,
-			estimate.KeyValueHeads,
-		)
+	// vLLM shards attention heads across TP ranks and either shards or
+	// replicates KV heads. DeepSeek-V4 uses vLLM's MLA implementation and its
+	// configs intentionally report num_key_value_heads=1, so its KV part is
+	// exempt (see requiresDivisibleKVHeads).
+	if parallelismMode == ParallelismTensor && kvEstimateOK {
+		if err := estimate.tpHeadsCompatible(estimate.AttentionHeads, gpus); err != nil {
+			return err
+		}
 	}
 
 	effectiveMaxLen := requestedMaxLen

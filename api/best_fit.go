@@ -239,8 +239,8 @@ func evaluateBestFitPlacement(m sizingModel, gpus []GPUInfo, tokens int, util fl
 	if len(gpus) == 0 {
 		return nil, validationError("no GPUs selected")
 	}
-	if m.AttentionHeads%len(gpus) != 0 || m.KV.KeyValueHeads%len(gpus) != 0 {
-		return nil, validationError("attention/KV heads are not divisible by the GPU count")
+	if err := m.KV.tpHeadsCompatible(m.AttentionHeads, len(gpus)); err != nil {
+		return nil, err
 	}
 	rounded := ((tokens + 15) / 16) * 16
 	requirement, err := modelMemoryRequirement(m.Weights, m.KV, len(gpus), rounded, 0)
