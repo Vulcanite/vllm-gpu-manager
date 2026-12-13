@@ -1,3 +1,10 @@
+// Renders CLI output samples into screenshots for the docs.
+//
+// puppeteer is deliberately not a project dependency (it downloads a
+// Chromium build); install it ad hoc when refreshing screenshots:
+//
+//   npm install --no-save puppeteer
+//   node scripts/capture-cli-screenshots.js
 const puppeteer = require('puppeteer');
 const path = require('path');
 const fs = require('fs');
