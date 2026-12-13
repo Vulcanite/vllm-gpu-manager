@@ -132,14 +132,21 @@ func downloadContainerForModel(containers []managedVLLMContainer, model string) 
 	return ""
 }
 
+// sameModelCache reports whether two model ids resolve to the same Hugging
+// Face cache directory. The comparison is case-insensitive so it errs on the
+// side of refusing a delete.
+func sameModelCache(a, b string) bool {
+	return NormalizeModelKeyForMatch(modelCacheDirName(a)) == NormalizeModelKeyForMatch(modelCacheDirName(b))
+}
+
 func ensureModelCacheCanBeDeleted(model string) error {
-	containers, err := snapshotManagedVLLMContainers()
+	containers, err := snapshotManagedContainersFn()
 	if err != nil {
 		return fmt.Errorf("failed to verify containers before deleting cache: %v", err)
 	}
 
 	for _, activeModel := range activeModelsFromContainers(containers) {
-		if activeModel.Model == model {
+		if sameModelCache(activeModel.Model, model) {
 			return validationError(
 				"Cannot delete %s because a container still references it; Remove the container first",
 				model,
@@ -147,8 +154,10 @@ func ensureModelCacheCanBeDeleted(model string) error {
 		}
 	}
 
-	if containerName := downloadContainerForModel(containers, model); containerName != "" {
-		return validationError("cannot delete %s because it is currently being downloaded by %s", model, containerName)
+	for _, vc := range containers {
+		if strings.HasPrefix(vc.name, "vllm-download-") && isDownloadRunning(vc) && sameModelCache(downloadContainerModelName(vc), model) {
+			return validationError("cannot delete %s because it is currently being downloaded by %s", model, vc.name)
+		}
 	}
 
 	return nil
@@ -167,7 +176,15 @@ func DeleteDownloadedModel(model string, hfCache string) error {
 	if strings.ContainsRune(model, 0) {
 		return validationError("model contains an invalid null byte")
 	}
+	if err := ValidateModelID(model); err != nil {
+		return err
+	}
 
+	// Hold launchMu for the whole check-then-remove so a model start can't
+	// land between the in-use check and the removal. Lock order everywhere:
+	// launchMu first, then the per-model lock.
+	launchMu.Lock()
+	defer launchMu.Unlock()
 	lock := getModelOperationLock(hfCache, model)
 	lock.Lock()
 	defer lock.Unlock()
