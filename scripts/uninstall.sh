@@ -90,10 +90,18 @@ if "${SUDO[@]}" test -d "$hf_cache"; then
   fi
   if [ -z "$remaining_model" ] && \
     confirm "$REMOVE_MODEL_CACHE" "Remove remaining Hugging Face cache metadata under $hf_cache?"; then
-    if [ -n "$hf_cache" ] && [ "$hf_cache" != "/" ]; then
-      "${SUDO[@]}" rm -rf -- "$hf_cache"
+    # Only remove what the Hugging Face cache layout owns: hub/ (with its
+    # .locks) and xet/. The configured directory itself goes only if that
+    # leaves it empty, so unrelated files in a misconfigured path survive.
+    for cache_subdir in "$hf_cache/hub/.locks" "$hf_cache/hub" "$hf_cache/xet"; do
+      if "${SUDO[@]}" test -d "$cache_subdir"; then
+        "${SUDO[@]}" rm -rf -- "$cache_subdir"
+      fi
+    done
+    if "${SUDO[@]}" rmdir -- "$hf_cache" 2>/dev/null; then
+      echo "Removed empty Hugging Face cache directory $hf_cache."
     else
-      echo "Warning: refusing to remove unsafe Hugging Face cache path: $hf_cache" >&2
+      echo "Kept $hf_cache: it still contains files not created by the Hugging Face cache."
     fi
   fi
 fi
