@@ -348,6 +348,86 @@ func getConfigInt(primary map[string]interface{}, fallback map[string]interface{
 	return 0, false
 }
 
+// ropeParameterSets returns the RoPE scaling parameter objects in a config:
+// rope_parameters (transformers v5, possibly nested per layer type) or the
+// legacy rope_scaling, from the text config first, then the root.
+func ropeParameterSets(config, root map[string]interface{}) []map[string]interface{} {
+	for _, cfg := range []map[string]interface{}{config, root} {
+		if cfg == nil {
+			continue
+		}
+		for _, key := range []string{"rope_parameters", "rope_scaling"} {
+			obj, ok := getConfigObject(cfg, key)
+			if !ok {
+				continue
+			}
+			if _, flat := obj["rope_type"]; flat {
+				return []map[string]interface{}{obj}
+			}
+			if _, flat := obj["type"]; flat {
+				return []map[string]interface{}{obj}
+			}
+			names := make([]string, 0, len(obj))
+			for name := range obj {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			var sets []map[string]interface{}
+			for _, name := range names {
+				if nested, ok := obj[name].(map[string]interface{}); ok {
+					sets = append(sets, nested)
+				}
+			}
+			if len(sets) > 0 {
+				return sets
+			}
+			return []map[string]interface{}{obj}
+		}
+	}
+	return nil
+}
+
+// applyRoPEScalingToMaxLen mirrors vLLM v0.23.0's _get_and_verify_max_len:
+// unless the model is Gemma 3 (whose limit is already scaled), every RoPE type
+// other than su, longrope and llama3 multiplies the derived limit by its
+// factor, and yarn starts from original_max_position_embeddings.
+func applyRoPEScalingToMaxLen(config, root map[string]interface{}, modelType string, maxLen int) int {
+	if strings.Contains(strings.ToLower(modelType), "gemma3") {
+		return maxLen
+	}
+	sets := ropeParameterSets(config, root)
+	if len(sets) == 0 {
+		return maxLen
+	}
+	derived := float64(maxLen)
+	factor := 1.0
+	for _, rp := range sets {
+		ropeType, ok := jsonString(rp["rope_type"])
+		if !ok {
+			ropeType, _ = jsonString(rp["type"])
+		}
+		switch strings.ToLower(ropeType) {
+		case "su", "longrope", "llama3":
+			continue
+		}
+		if f, ok := rp["factor"].(float64); ok && f > 0 && !math.IsInf(f, 0) {
+			factor = f
+		}
+		if strings.EqualFold(ropeType, "yarn") {
+			if original, ok := getConfigInt(rp, config, "original_max_position_embeddings"); ok {
+				derived = float64(original)
+			} else if original, ok := getConfigInt(root, nil, "original_max_position_embeddings"); ok {
+				derived = float64(original)
+			}
+		}
+	}
+	scaled := derived * factor
+	if scaled < 1 || scaled >= float64(math.MaxInt32) {
+		return maxLen
+	}
+	return int(scaled)
+}
+
 // getConfigIntKeyFirst is like getConfigInt but tries each name in both
 // configs before moving to the next name, so name priority beats config
 // priority.
@@ -469,6 +549,9 @@ func readModelKVCacheEstimate(data []byte) (modelKVCacheEstimate, error) {
 		"n_positions",
 	)
 	modelType, _ := getConfigString(config, root, "model_type")
+	if maxModelLen > 0 {
+		maxModelLen = applyRoPEScalingToMaxLen(config, root, modelType, maxModelLen)
+	}
 	estimate := modelKVCacheEstimate{
 		DefaultMaxModelLen: maxModelLen,
 		ModelType:          modelType,
