@@ -31,13 +31,19 @@ func newAppError(status int, format string, args ...interface{}) error {
 
 func writeJSON(w http.ResponseWriter, value interface{}) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(value)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		// Headers are already sent; the client has gone or the value is
+		// not encodable. Log it rather than write a second response.
+		log.Printf("write JSON response: %v", err)
+	}
 }
 
 func writeJSONError(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]string{"detail": detail})
+	if err := json.NewEncoder(w).Encode(map[string]string{"detail": detail}); err != nil {
+		log.Printf("write JSON error response: %v", err)
+	}
 }
 
 // redactSensitive scrubs known secret forms from a human-readable string

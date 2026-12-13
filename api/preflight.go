@@ -17,7 +17,7 @@ const gpuProbeImage = helperImage
 
 func CheckDockerAPI() error {
 	if err := withDockerClient(execTimeoutShort, func(context.Context, *dockerclient.Client) error { return nil }); err != nil {
-		return fmt.Errorf("Docker API ping failed: %v", err)
+		return fmt.Errorf("Docker API ping failed: %v", err) //nolint:staticcheck // ST1005: "Docker" is a proper noun shown as-is by doctor
 	}
 	return nil
 }
@@ -53,14 +53,14 @@ func CheckDockerGPUAccess() error {
 
 		logDockerAPI("container start", created.ID)
 		if _, err := cli.ContainerStart(ctx, created.ID, dockerclient.ContainerStartOptions{}); err != nil {
-			return fmt.Errorf("Docker could not provision NVIDIA GPUs: %v", err)
+			return fmt.Errorf("Docker could not provision NVIDIA GPUs: %v", err) //nolint:staticcheck // ST1005: "Docker" is a proper noun shown as-is by doctor
 		}
 		result, err := waitForContainerExit(ctx, cli, created.ID)
 		if err != nil {
 			return fmt.Errorf("failed waiting for Docker GPU probe: %v", err)
 		}
 		if result.StatusCode != 0 {
-			return fmt.Errorf("Docker GPU probe exited with status %d: %s", result.StatusCode, dockerContainerLogs(ctx, cli, created.ID))
+			return fmt.Errorf("Docker GPU probe exited with status %d: %s", result.StatusCode, dockerContainerLogs(ctx, cli, created.ID)) //nolint:staticcheck // ST1005: "Docker" is a proper noun shown as-is by doctor
 		}
 		return nil
 	})

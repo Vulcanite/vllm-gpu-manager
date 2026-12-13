@@ -189,7 +189,7 @@ func CalculateBestFit(hfCache string, req BestFitRequest) (BestFitResponse, erro
 	}
 	gpus, err := getGPUInfo()
 	if err != nil {
-		return BestFitResponse{}, fmt.Errorf("Best fit GPU snapshot failed: %w", err)
+		return BestFitResponse{}, fmt.Errorf("best fit GPU snapshot failed: %w", err)
 	}
 	if len(gpus) == 0 {
 		result.Status = "cannot_fit"
@@ -198,7 +198,7 @@ func CalculateBestFit(hfCache string, req BestFitRequest) (BestFitResponse, erro
 	}
 	containers, err := snapshotManagedContainersFn()
 	if err != nil {
-		return BestFitResponse{}, fmt.Errorf("Best fit allocation snapshot failed: %w", err)
+		return BestFitResponse{}, fmt.Errorf("best fit allocation snapshot failed: %w", err)
 	}
 	// Server and download containers both carry a model label. Use the cache
 	// helper's filtered download list rather than treating every running server

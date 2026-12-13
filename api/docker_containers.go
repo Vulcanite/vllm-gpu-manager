@@ -1029,7 +1029,7 @@ func buildVLLMServeArgs(spec LaunchSpec) []string {
 
 // vllmAPIKeyEnvName is read by vLLM's OpenAI server when --api-key is absent
 // (vllm/entrypoints/openai/api_server.py, v0.23.0).
-const vllmAPIKeyEnvName = "VLLM_API_KEY"
+const vllmAPIKeyEnvName = "VLLM_API_KEY" //nolint:gosec // G101: an env var name, not a credential
 
 // vllmAPIKeyEnv returns the container env entry carrying the API key, or nil.
 func vllmAPIKeyEnv(apiKey string) []string {

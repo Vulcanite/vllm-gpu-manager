@@ -91,7 +91,7 @@ func FetchHFModelInfo(model string, hfToken string) (HFModelInfo, error) {
 	resp, err := client.Do(reqHF)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		if resp != nil {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 		}
 		return HFModelInfo{}, fmt.Errorf("model not found or Hugging Face API error")
 	}

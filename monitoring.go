@@ -49,7 +49,10 @@ func writeMonitoringTargets(opts monitoringOptions) error {
 		return targets[i].Model < targets[j].Model
 	})
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	// The targets file is read by the Prometheus container, which runs as an
+	// unprivileged user: the directory and file are world-readable on purpose.
+	// They hold only target addresses and labels, never secrets.
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // G301: see above
 		return err
 	}
 	var b strings.Builder
@@ -72,14 +75,14 @@ func writeMonitoringTargets(opts monitoringOptions) error {
 		writeYAMLLabel(&b, "container_id", containerID)
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil { //nolint:gosec // G306: read by Prometheus
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Chmod(path, 0o644)
+	return os.Chmod(path, 0o644) //nolint:gosec // G302: read by Prometheus
 }
 
 func writeYAMLLabel(b *strings.Builder, key string, value string) {

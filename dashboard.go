@@ -954,7 +954,7 @@ func registerStaticRoutes(mux *http.ServeMux) {
 
 		f, err := distFS.Open(strings.TrimPrefix(path, "/"))
 		if err == nil {
-			f.Close()
+			_ = f.Close()
 			http.FileServer(http.FS(distFS)).ServeHTTP(w, r)
 			return
 		}

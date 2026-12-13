@@ -486,15 +486,16 @@ func shellFields(input string) ([]string, error) {
 			}
 			haveToken = true
 		case inDouble:
-			if ch == '"' {
+			switch ch {
+			case '"':
 				inDouble = false
-			} else if ch == '\\' {
+			case '\\':
 				if i+1 >= len(input) {
 					return nil, validationError("unterminated escape in command")
 				}
 				i++
 				b.WriteByte(input[i])
-			} else {
+			default:
 				b.WriteByte(ch)
 			}
 			haveToken = true

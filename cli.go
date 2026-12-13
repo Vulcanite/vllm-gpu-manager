@@ -699,7 +699,7 @@ func cliModelInfo(args []string, opts cliOptions) error {
 	}
 	rows := [][]string{{
 		info.Model,
-		api.FormatBytes(uint64(info.SizeBytes)),
+		api.FormatBytes(nonNegativeBytes(info.SizeBytes)),
 		strconv.Itoa(info.Downloads),
 		strconv.Itoa(info.Likes),
 		cacheStatus,
@@ -1028,4 +1028,13 @@ func guardMutation(force bool, command string) error {
 		pid = hb.PID
 	}
 	return fmt.Errorf("refused: dashboard is running (pid %d, last heartbeat %s ago). Stop the dashboard or pass --force (command: %s)", pid, age, command)
+}
+
+// nonNegativeBytes converts a byte count reported as int64 (Hugging Face
+// metadata) to uint64, treating a negative or unknown value as zero.
+func nonNegativeBytes(n int64) uint64 {
+	if n < 0 {
+		return 0
+	}
+	return uint64(n)
 }

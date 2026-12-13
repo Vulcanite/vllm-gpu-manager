@@ -10,10 +10,10 @@ func TestGPUProbeCreateOptionsRequestsAllNVIDIAGPUs(t *testing.T) {
 	if len(opts.Config.Cmd) != 1 || opts.Config.Cmd[0] != "true" {
 		t.Fatalf("probe command=%v", opts.Config.Cmd)
 	}
-	if opts.HostConfig == nil || len(opts.HostConfig.Resources.DeviceRequests) != 1 {
+	if opts.HostConfig == nil || len(opts.HostConfig.DeviceRequests) != 1 {
 		t.Fatalf("device requests=%+v", opts.HostConfig)
 	}
-	request := opts.HostConfig.Resources.DeviceRequests[0]
+	request := opts.HostConfig.DeviceRequests[0]
 	if request.Driver != "nvidia" || request.Count != -1 {
 		t.Fatalf("device request=%+v", request)
 	}
