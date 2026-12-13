@@ -15,43 +15,49 @@ on:
         required: true
         type: string
 
-# copilot-requests lets the built-in GITHUB_TOKEN make Copilot CLI requests;
-# in a personal repository they are billed to the owner's Copilot seat.
 permissions:
-  contents: write
-  pull-requests: write
-  copilot-requests: write
+  contents: read
 
 jobs:
   changelog:
     name: Generate changelog with Copilot
     runs-on: ubuntu-latest
+    # copilot-requests lets the built-in GITHUB_TOKEN make Copilot CLI
+    # requests; in a personal repository they are billed to the owner's
+    # Copilot seat.
+    permissions:
+      contents: write
+      pull-requests: write
+      copilot-requests: write
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
       BASE_BRANCH: ${{ github.event.repository.default_branch }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Validate release tag
         run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]'
 
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          # Don't leave a write token in .git/config for the Copilot step.
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
       - name: Install GitHub Copilot CLI
-        run: npm install --global @github/copilot
+        run: npm install --global @github/copilot@1.0.125
 
       - name: Generate changelog entry
         run: |
           copilot \
             -p "Update docs/changelog.md for release ${RELEASE_TAG}. Inspect tags and git history to identify changes since the previous release. Preserve all existing entries. Add exactly one new release section near the top, following the existing structure and documenting only user-visible changes supported by commits. Use concise Added, Changed, Fixed, and Security headings only when applicable. Do not modify any other file." \
-            --allow-tool='shell(git:*)' \
+            --allow-tool='shell(git log:*)' \
+            --allow-tool='shell(git tag:*)' \
+            --allow-tool='shell(git diff:*)' \
             --allow-tool=write \
             --no-ask-user
         env:
@@ -64,6 +70,8 @@ jobs:
           test -n "$(git diff -- docs/changelog.md)"
 
       - name: Open changelog pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           branch="docs/changelog-${RELEASE_TAG//\//-}-${GITHUB_RUN_ID}"
           git config user.name "github-actions[bot]"
@@ -71,7 +79,7 @@ jobs:
           git switch -c "$branch"
           git add docs/changelog.md
           git commit -m "docs: update changelog for ${RELEASE_TAG}"
-          git push --set-upstream origin "$branch"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
           gh pr create \
             --base "$BASE_BRANCH" \
             --head "$branch" \
