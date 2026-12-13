@@ -236,12 +236,12 @@ You can also use the helper script:
 ```bash
 ./manager.sh start
 ./manager.sh start 8080
-./manager.sh start 8080 change-me
-./manager.sh start 8080 change-me --host 0.0.0.0
-./manager.sh start 8080 change-me --no-proxy
-./manager.sh start 8080 change-me --https
-./manager.sh start 8080 change-me --monitoring
-./manager.sh start 8080 change-me --monitoring --monitoring-targets-file monitoring/vllm-targets.yml
+./manager.sh start 8080 --ask-password                     # prompts for the dashboard password
+VLLM_MANAGER_PASSWORD='change-me' ./manager.sh start 8080 --host 0.0.0.0
+./manager.sh start 8080 --ask-password --no-proxy
+./manager.sh start 8080 --ask-password --https
+./manager.sh start 8080 --ask-password --monitoring
+./manager.sh start 8080 --ask-password --monitoring --monitoring-targets-file monitoring/vllm-targets.yml
 ./manager.sh status
 ./manager.sh stop
 ./manager.sh restart
@@ -251,7 +251,9 @@ Logs are written to `vllm-manager.log` when started through `manager.sh`.
 
 When `--monitoring` is set without `--monitoring-targets-file`, a portable/source binary uses `monitoring/vllm-targets.yml`. A packaged binary uses `/var/lib/vllm-manager/monitoring/vllm-targets.yml`.
 
-The helper writes `.vllm-manager.state` with the last port, host, no-proxy flag state, HTTPS flag state, monitoring flag state, monitoring targets file, and dashboard password so `./manager.sh restart` reuses them. The state file is written with `0600` permissions but stores the password as plaintext.
+The dashboard password comes from `VLLM_MANAGER_PASSWORD` or, with `--ask-password` (or automatically for a non-loopback `--host` on a terminal), a hidden prompt. The helper passes it to the binary in the environment, never on its command line. A password given as a positional argument still works but is visible to other users in `ps`, and the helper warns about it.
+
+The helper writes `.vllm-manager.state` (mode `0600`) with the last port, host, no-proxy, HTTPS and monitoring flags and the monitoring targets file, so `./manager.sh restart` reuses them. It does not store the password: set `VLLM_MANAGER_PASSWORD` or pass `--ask-password` when restarting a password-protected dashboard.
 
 Dashboard mode handles `SIGINT` and `SIGTERM` with a graceful HTTP shutdown timeout, so in-flight API requests get a short window to finish during restarts.
 
@@ -300,6 +302,8 @@ Portable/source runs store settings in `settings.json` under the current working
 ```
 
 `proxy_users` stores named API keys for `/v1/` proxy clients. Proxied OpenAI-compatible requests must include `Authorization: Bearer <proxy_user_api_key>`. These keys are managed from the Proxy Gateway page.
+
+To set secrets from the CLI without exposing them in `ps`, read them from a file or stdin: `vllm-manager settings set --hf-token-file /path/to/token` or `--vllm-api-key-file -`. The plain `--hf-token` and `--vllm-api-key` flags still work but print a warning.
 
 `hf_cache` is the Hugging Face home directory, not the `hub` directory itself. If a user enters a path ending in `/hub`, the backend normalizes it to the parent directory.
 

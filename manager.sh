@@ -16,6 +16,7 @@ MONITORING_TARGETS_FILE=""
 MONITORING_TARGETS_FILE_SET=0
 INSECURE_NO_AUTH=""
 INSECURE_NO_AUTH_SET=0
+ASK_PASSWORD=0
 
 ARGS_INPUT=("${@:2}")
 for ((i = 0; i < ${#ARGS_INPUT[@]}; i++)); do
@@ -49,6 +50,9 @@ for ((i = 0; i < ${#ARGS_INPUT[@]}; i++)); do
         --insecure-no-auth)
             INSECURE_NO_AUTH=1
             INSECURE_NO_AUTH_SET=1
+            ;;
+        --ask-password)
+            ASK_PASSWORD=1
             ;;
         --monitoring)
             MONITORING=1
@@ -86,6 +90,7 @@ for ((i = 0; i < ${#ARGS_INPUT[@]}; i++)); do
                 PORT_SET=1
             elif [ -z "$PASSWORD" ]; then
                 PASSWORD=$ARG
+                echo "Warning: a password argument is visible to other local users in ps; set VLLM_MANAGER_PASSWORD or use --ask-password instead." >&2
             else
                 echo "Error: unexpected argument: $ARG"
                 exit 1
@@ -105,7 +110,6 @@ load_state_for_restart() {
     local saved_monitoring=""
     local saved_monitoring_targets_file=""
     local saved_insecure_no_auth=""
-    local saved_password=""
     while IFS='=' read -r key value; do
         case "$key" in
             PORT)
@@ -139,9 +143,8 @@ load_state_for_restart() {
                     saved_insecure_no_auth=1
                 fi
                 ;;
-            PASSWORD)
-                saved_password="$value"
-                ;;
+            # PASSWORD lines from older versions are ignored: the password
+            # is no longer stored in the state file.
         esac
     done < "$STATE_FILE"
 
@@ -166,9 +169,6 @@ load_state_for_restart() {
     if [ "$INSECURE_NO_AUTH_SET" -eq 0 ]; then
         INSECURE_NO_AUTH="$saved_insecure_no_auth"
     fi
-    if [ -z "$PASSWORD" ] && [ -n "$saved_password" ]; then
-        PASSWORD="$saved_password"
-    fi
 }
 
 save_state() {
@@ -176,8 +176,7 @@ save_state() {
     local https_value="$2"
     local monitoring_value="$3"
     local monitoring_targets_file_value="$4"
-    local password_value="$5"
-    local insecure_no_auth_value="$6"
+    local insecure_no_auth_value="$5"
     {
         echo "PORT=$PORT"
         echo "HOST=$HOST"
@@ -185,7 +184,6 @@ save_state() {
         echo "HTTPS=$https_value"
         echo "MONITORING=$monitoring_value"
         echo "MONITORING_TARGETS_FILE=$monitoring_targets_file_value"
-        echo "PASSWORD=$password_value"
         echo "INSECURE_NO_AUTH=$insecure_no_auth_value"
     } > "$STATE_FILE"
     chmod 600 "$STATE_FILE"
@@ -200,13 +198,23 @@ case "$1" in
             exit 1
         fi
         
-        ACTIVE_PASSWORD="$PASSWORD"
-        if [ -n "$ACTIVE_PASSWORD" ]; then
+        # The password reaches the binary only through the environment,
+        # never its argv, and is never written to the state file.
+        if [ -n "$PASSWORD" ]; then
             export VLLM_MANAGER_PASSWORD="$PASSWORD"
             echo "Authentication enabled with provided password."
-        elif [ -n "$VLLM_MANAGER_PASSWORD" ]; then
-            ACTIVE_PASSWORD="$VLLM_MANAGER_PASSWORD"
-            echo "Authentication enabled from existing environment variable."
+        elif [ -n "${VLLM_MANAGER_PASSWORD:-}" ]; then
+            export VLLM_MANAGER_PASSWORD
+            echo "Authentication enabled from VLLM_MANAGER_PASSWORD."
+        elif [ "$ASK_PASSWORD" -eq 1 ] || { [ -t 0 ] && [ -n "$HOST" ] && [ "$HOST" != "127.0.0.1" ] && [ "$HOST" != "::1" ] && [ "$HOST" != "localhost" ] && [ -z "$INSECURE_NO_AUTH" ]; }; then
+            read -rs -p "Dashboard password: " PROMPTED_PASSWORD
+            echo
+            if [ -z "$PROMPTED_PASSWORD" ]; then
+                echo "Error: empty password."
+                exit 1
+            fi
+            export VLLM_MANAGER_PASSWORD="$PROMPTED_PASSWORD"
+            echo "Authentication enabled with prompted password."
         fi
 
         ARGS=(--dashboard --port "$PORT")
@@ -246,7 +254,7 @@ case "$1" in
             echo "WARNING: --insecure-no-auth set; a non-loopback dashboard will run without a password."
         fi
 
-        save_state "${NO_PROXY_ENABLED:-0}" "${HTTPS_ENABLED:-0}" "${MONITORING_ENABLED:-0}" "$ACTIVE_MONITORING_TARGETS_FILE" "$ACTIVE_PASSWORD" "${INSECURE_NO_AUTH_ENABLED:-0}"
+        save_state "${NO_PROXY_ENABLED:-0}" "${HTTPS_ENABLED:-0}" "${MONITORING_ENABLED:-0}" "$ACTIVE_MONITORING_TARGETS_FILE" "${INSECURE_NO_AUTH_ENABLED:-0}"
         DISPLAY_HOST="${HOST:-127.0.0.1}"
         SCHEME="http"
         if [ -n "$HTTPS_ENABLED" ]; then
@@ -296,8 +304,14 @@ case "$1" in
         if [ -n "$HOST" ]; then
             RESTART_ARGS+=(--host "$HOST")
         fi
+        # Hand a password given on this command line to the new start via
+        # the environment, not argv. Otherwise start uses
+        # VLLM_MANAGER_PASSWORD or prompts.
         if [ -n "$PASSWORD" ]; then
-            RESTART_ARGS+=("$PASSWORD")
+            export VLLM_MANAGER_PASSWORD="$PASSWORD"
+        fi
+        if [ "$ASK_PASSWORD" -eq 1 ]; then
+            RESTART_ARGS+=(--ask-password)
         fi
         if [ -n "$NO_PROXY" ]; then
             RESTART_ARGS+=(--no-proxy)
@@ -317,9 +331,12 @@ case "$1" in
         "$0" "${RESTART_ARGS[@]}"
         ;;
     *)
-        echo "Usage: $0 {start|stop|status|restart} [port] [password] [--host <ip>] [--no-proxy] [--https] [--monitoring] [--monitoring-targets-file <path>] [--insecure-no-auth]"
+        echo "Usage: $0 {start|stop|status|restart} [port] [--host <ip>] [--ask-password] [--no-proxy] [--https] [--monitoring] [--monitoring-targets-file <path>] [--insecure-no-auth]"
         echo "  [port] defaults to 9090."
-        echo "  [password] is optional and secures the dashboard."
+        echo "  The dashboard password comes from VLLM_MANAGER_PASSWORD or, with --ask-password"
+        echo "  (or a non-loopback --host on a terminal), a hidden prompt. It is passed to the"
+        echo "  binary in the environment and never stored in $STATE_FILE; restart needs it again."
+        echo "  A password given as an argument still works but is visible in ps."
         echo "  --host sets the dashboard bind IP, defaulting to the binary default."
         echo "  --no-proxy disables the /v1/ OpenAI-compatible proxy gateway."
         echo "  --https enables self-signed HTTPS on the dashboard port."

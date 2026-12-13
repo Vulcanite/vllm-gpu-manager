@@ -49,7 +49,7 @@ graph LR
 - Without a password, the dashboard refuses to bind to a non-loopback address unless `--insecure-no-auth` (or `VLLM_MANAGER_INSECURE_NO_AUTH=true`) is set.
 - Without a password, `/api/*` only answers requests whose `Host` is `localhost`, an IP address, or a name in `VLLM_MANAGER_ALLOWED_HOSTS`. This blocks DNS rebinding, where a web page points its own hostname at `127.0.0.1` to reach a local dashboard.
 - Browser requests to `/api/*` are accepted only from the dashboard's own origin (exact `host:port`) or an origin listed exactly in `VLLM_MANAGER_ALLOWED_ORIGINS`. Other `localhost` ports are not trusted: ports don't separate sites for cookies, so a page on another local port would otherwise get credentialed access. State-changing requests (anything but `GET`, `HEAD`, `OPTIONS`) must carry a matching `Origin` or `Referer`, so a plain form POST from another site cannot act on a password-less dashboard.
-- The dashboard password is not hashed. In systemd installations it is stored in `/etc/vllm-manager/service.env` (mode `0640`); the `manager.sh` helper stores it in `.vllm-manager.state` (mode `0600`). Treat both files as secrets.
+- The dashboard password is not hashed. In systemd installations it is stored in `/etc/vllm-manager/service.env` (mode `0640`); the `manager.sh` helper takes it from `VLLM_MANAGER_PASSWORD` or a prompt and passes it in the environment, never storing it. Treat `service.env` as a secret.
 
 ### Proxy Client Tokens
 - The `/v1/` OpenAI proxy gateway verifies `Authorization: Bearer <proxy_api_key>`.

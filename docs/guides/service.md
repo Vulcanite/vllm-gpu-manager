@@ -91,14 +91,15 @@ Run from the folder that holds the `vllm-manager` binary:
 
 ```bash
 ./manager.sh start                                   # 127.0.0.1:9090
-./manager.sh start 8080 change-me --host 0.0.0.0     # port, password, host
+VLLM_MANAGER_PASSWORD='change-me' ./manager.sh start 8080 --host 0.0.0.0
+./manager.sh start 8080 --host 0.0.0.0 --ask-password  # prompts for the password
 ./manager.sh start 8080 --host 0.0.0.0 --insecure-no-auth
 ./manager.sh status
 ./manager.sh restart                                 # reuses the saved options
 ./manager.sh stop
 ```
 
-Other options: `--no-proxy`, `--https`, `--monitoring` and `--monitoring-targets-file <path>`. The options and password are saved in `.vllm-manager.state` (mode `0600`) so `restart` can reuse them. If the binary exits during start-up, for example on a non-loopback host without a password, `start` prints the end of `vllm-manager.log` and fails.
+Other options: `--no-proxy`, `--https`, `--monitoring` and `--monitoring-targets-file <path>`. The options (not the password) are saved in `.vllm-manager.state` (mode `0600`) so `restart` can reuse them; supply the password again through `VLLM_MANAGER_PASSWORD` or `--ask-password`. The password reaches the binary through its environment, never its command line. If the binary exits during start-up, for example on a non-loopback host without a password, `start` prints the end of `vllm-manager.log` and fails.
 
 </TabItem>
 </Tabs>

@@ -468,7 +468,9 @@ func newSettingsSetCommand(opts *cliOptions) *cobra.Command {
 	var hfCache string
 	var hfToken string
 	var clearHFToken bool
+	var hfTokenFile string
 	var vllmAPIKey string
+	var vllmAPIKeyFile string
 	var clearVLLMAPIKey bool
 	var enableCUDACompatibility bool
 	var hfHubOffline bool
@@ -482,6 +484,33 @@ func newSettingsSetCommand(opts *cliOptions) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := guardMutation(force, "settings set"); err != nil {
 				return err
+			}
+			if hfTokenFile == "-" && vllmAPIKeyFile == "-" {
+				return errors.New("settings set can read only one secret from stdin")
+			}
+			if hfTokenFile != "" {
+				if hfToken != "" {
+					return errors.New("settings set cannot use --hf-token and --hf-token-file together")
+				}
+				value, err := readSecretFlagFile(hfTokenFile, cmd.InOrStdin())
+				if err != nil {
+					return fmt.Errorf("--hf-token-file: %w", err)
+				}
+				hfToken = value
+			} else if hfToken != "" {
+				warnSecretOnCommandLine(cmd.ErrOrStderr(), "--hf-token", "--hf-token-file")
+			}
+			if vllmAPIKeyFile != "" {
+				if vllmAPIKey != "" {
+					return errors.New("settings set cannot use --vllm-api-key and --vllm-api-key-file together")
+				}
+				value, err := readSecretFlagFile(vllmAPIKeyFile, cmd.InOrStdin())
+				if err != nil {
+					return fmt.Errorf("--vllm-api-key-file: %w", err)
+				}
+				vllmAPIKey = value
+			} else if vllmAPIKey != "" {
+				warnSecretOnCommandLine(cmd.ErrOrStderr(), "--vllm-api-key", "--vllm-api-key-file")
 			}
 			if clearHFToken && hfToken != "" {
 				return errors.New("settings set cannot use --hf-token and --clear-hf-token together")
@@ -527,9 +556,11 @@ func newSettingsSetCommand(opts *cliOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&hfCache, "hf-cache", "", "Hugging Face home directory")
-	cmd.Flags().StringVar(&hfToken, "hf-token", "", "Hugging Face token")
+	cmd.Flags().StringVar(&hfToken, "hf-token", "", "Hugging Face token (visible in ps; prefer --hf-token-file)")
+	cmd.Flags().StringVar(&hfTokenFile, "hf-token-file", "", "read the Hugging Face token from a file, or - for stdin")
 	cmd.Flags().BoolVar(&clearHFToken, "clear-hf-token", false, "clear stored Hugging Face token")
-	cmd.Flags().StringVar(&vllmAPIKey, "vllm-api-key", "", "vLLM OpenAI-compatible API key")
+	cmd.Flags().StringVar(&vllmAPIKey, "vllm-api-key", "", "vLLM OpenAI-compatible API key (visible in ps; prefer --vllm-api-key-file)")
+	cmd.Flags().StringVar(&vllmAPIKeyFile, "vllm-api-key-file", "", "read the vLLM API key from a file, or - for stdin")
 	cmd.Flags().BoolVar(&clearVLLMAPIKey, "clear-vllm-api-key", false, "clear stored vLLM API key")
 	cmd.Flags().BoolVar(&enableCUDACompatibility, "vllm-cuda-compatibility", false, "set VLLM_ENABLE_CUDA_COMPATIBILITY=1 on new serving containers")
 	cmd.Flags().BoolVar(&hfHubOffline, "hf-hub-offline", false, "set HF_HUB_OFFLINE=1 on new serving containers")
@@ -537,6 +568,30 @@ func newSettingsSetCommand(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&serverBindIP, "server-bind-ip", "", "default host IP for direct vLLM server port binding")
 	cmd.Flags().BoolVar(&force, "force", false, "run the command even if the dashboard is running")
 	return cmd
+}
+
+// readSecretFlagFile reads a secret from path ("-" means stdin), dropping the
+// trailing newline. An empty secret is an error.
+func readSecretFlagFile(path string, stdin io.Reader) (string, error) {
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(io.LimitReader(stdin, 64<<10))
+	} else {
+		data, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return "", err
+	}
+	value := strings.TrimSpace(string(data))
+	if value == "" {
+		return "", errors.New("secret is empty")
+	}
+	return value, nil
+}
+
+func warnSecretOnCommandLine(w io.Writer, flag, fileFlag string) {
+	fmt.Fprintf(w, "warning: %s puts the secret on the command line, where other local users can see it in ps; use %s instead\n", flag, fileFlag)
 }
 
 func cliGPUList(opts cliOptions) error {

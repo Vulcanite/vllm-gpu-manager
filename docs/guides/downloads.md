@@ -34,7 +34,7 @@ vllm-manager settings set --hf-cache /mnt/models
 Gated or private models (for example `meta-llama/Llama-3.3-70B-Instruct`) need a Hugging Face token. Set it once; it is stored in `settings.json` (mode `0600`) and passed as `HF_TOKEN` to download and serving containers.
 
 ```bash
-vllm-manager settings set --hf-token <your-token>
+vllm-manager settings set --hf-token-file - <<< "$HF_TOKEN"   # or --hf-token-file /path/to/token
 ```
 
 ## Download a model
