@@ -958,6 +958,9 @@ func registerStaticRoutes(mux *http.ServeMux) {
 }
 
 func runDashboard(opts dashboardOptions) {
+	if err := ensureSettingsLoadable(); err != nil {
+		log.Fatalf("%v", err)
+	}
 	if err := operationalPreflight(); err != nil {
 		log.Fatalf("dashboard prerequisites failed: %v", err)
 	}

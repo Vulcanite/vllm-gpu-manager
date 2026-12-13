@@ -20,8 +20,10 @@ func resetSettingsCache(t *testing.T, settings Settings, loaded bool) {
 	settingsCacheMu.Lock()
 	previous := settingsCache
 	previousLoaded := settingsCacheLoaded
+	previousLoadErr := settingsLoadErr
 	settingsCache = settings
 	settingsCacheLoaded = loaded
+	settingsLoadErr = nil
 	settingsCacheMu.Unlock()
 	previousUsers := cloneProxyUsers(previous.ProxyUsers)
 	if loaded {
@@ -33,6 +35,7 @@ func resetSettingsCache(t *testing.T, settings Settings, loaded bool) {
 		settingsCacheMu.Lock()
 		settingsCache = previous
 		settingsCacheLoaded = previousLoaded
+		settingsLoadErr = previousLoadErr
 		settingsCacheMu.Unlock()
 		if previousLoaded {
 			resetProxyRequestCounts(previousUsers)

@@ -43,6 +43,11 @@ func newCLICommand(out io.Writer, errOut io.Writer) *cobra.Command {
 		SilenceUsage:  true,
 		RunE:          showCommandHelp,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if commandReadsSettings(cmd) {
+				if err := ensureSettingsLoadable(); err != nil {
+					return err
+				}
+			}
 			if commandRequiresOperationalPreflight(cmd) {
 				return operationalPreflight()
 			}
@@ -90,6 +95,22 @@ func newCLICommand(out io.Writer, errOut io.Writer) *cobra.Command {
 		"  vllm-manager --dashboard --port 9090 --monitoring",
 	}, "\n")
 	return cmd
+}
+
+// commandReadsSettings reports whether a CLI command reads settings.json. The
+// root help, version and service-management commands don't, so they keep
+// working while the settings file is broken.
+func commandReadsSettings(cmd *cobra.Command) bool {
+	if !cmd.HasParent() {
+		return false
+	}
+	for c := cmd; c.HasParent(); c = c.Parent() {
+		switch c.Name() {
+		case "version", "service", "help", "completion":
+			return false
+		}
+	}
+	return true
 }
 
 func showCommandHelp(cmd *cobra.Command, _ []string) error {

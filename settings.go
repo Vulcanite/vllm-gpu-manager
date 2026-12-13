@@ -4,10 +4,13 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -101,6 +104,11 @@ var (
 	settingsCacheMu     sync.RWMutex
 	settingsCache       Settings
 	settingsCacheLoaded bool
+	// settingsLoadErr records why the settings file on disk could not be read
+	// or parsed. While it is set, saveSettingsLocked refuses to write so a
+	// transient permission problem or a typo in settings.json can never be
+	// "repaired" by overwriting the user's secrets and routes with defaults.
+	settingsLoadErr error
 )
 
 func defaultSettings() Settings {
@@ -178,32 +186,66 @@ func normalizeSettings(s Settings) Settings {
 	return s
 }
 
-func loadSettingsFromDisk() Settings {
+// loadSettingsFromDisk reads and parses settings.json. A missing file yields
+// normalized defaults and no error; any other read error or a parse error is
+// returned so callers never mistake an unreadable file for an empty one.
+func loadSettingsFromDisk() (Settings, error) {
 	s := defaultSettings()
 	path := settingsFilePath()
 	data, err := os.ReadFile(path)
-	if err == nil {
-		if err := json.Unmarshal(data, &s); err != nil {
-			log.Printf("[SETTINGS] warning: failed to parse %s: %v", path, err)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return normalizeSettings(s), nil
 		}
+		return normalizeSettings(defaultSettings()), fmt.Errorf("read %s: %w", path, err)
 	}
-	return normalizeSettings(s)
+	if err := json.Unmarshal(data, &s); err != nil {
+		return normalizeSettings(defaultSettings()), fmt.Errorf("parse %s: %w", path, err)
+	}
+	return normalizeSettings(s), nil
 }
 
 func loadAndCacheSettingsLocked() {
-	settingsCache = loadSettingsFromDisk()
+	s, err := loadSettingsFromDisk()
+	if err != nil {
+		log.Printf("[SETTINGS] error: %v; settings will not be saved until the file is fixed or moved aside", err)
+	}
+	settingsLoadErr = err
+	settingsCache = s
 	settingsCacheLoaded = true
 	seedMissingProxyRequestCounts(settingsCache.ProxyUsers)
 }
 
 func refreshSettingsCacheFromDiskIfPresentLocked() {
-	if _, err := os.Stat(settingsFilePath()); err == nil {
+	_, err := os.Stat(settingsFilePath())
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		// Present, or not stat-able for a reason other than absence (e.g. an
+		// unreadable directory): reload so the failure is recorded.
 		loadAndCacheSettingsLocked()
 		return
 	}
-	if !settingsCacheLoaded {
+	if !settingsCacheLoaded || settingsLoadErr != nil {
 		loadAndCacheSettingsLocked()
 	}
+}
+
+// settingsLoadError formats a load failure for the user, telling them how to
+// recover.
+func settingsLoadError(err error) error {
+	return fmt.Errorf("settings file %s could not be loaded: %w; fix its contents or permissions, or move it aside to start from defaults", settingsFilePath(), err)
+}
+
+// ensureSettingsLoadable loads settings from disk once and returns an error if
+// the file exists but cannot be read or parsed. Startup paths call this so the
+// process exits instead of running (and later saving) with defaults.
+func ensureSettingsLoadable() error {
+	settingsCacheMu.Lock()
+	defer settingsCacheMu.Unlock()
+	refreshSettingsCacheFromDiskIfPresentLocked()
+	if settingsLoadErr != nil {
+		return settingsLoadError(settingsLoadErr)
+	}
+	return nil
 }
 
 // getSettings returns a deep copy of the current settings under a read lock so
@@ -235,26 +277,69 @@ func saveSettings(s Settings) error {
 // saveSettingsLocked writes settings to disk atomically and updates the cache.
 // The caller must hold settingsCacheMu.
 func saveSettingsLocked(s Settings) error {
+	path := settingsFilePath()
+	if settingsLoadErr != nil {
+		return fmt.Errorf("refusing to save settings: %s could not be loaded: %w", path, settingsLoadErr)
+	}
 	s = normalizeSettings(s)
 	applyProxyRequestCounts(s.ProxyUsers)
 	data, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
-	path := settingsFilePath()
 	if err := ensureRuntimeDir(path, 0o750); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeFileAtomicPreservingOwner(path, data, 0o600); err != nil {
 		return err
 	}
 	settingsCache = s
 	settingsCacheLoaded = true
+	return nil
+}
+
+// writeFileAtomicPreservingOwner writes data to a temp file next to path,
+// copies the owner of any existing file (so `sudo vllm-manager settings set`
+// doesn't leave a root-owned file the service user can no longer read), syncs
+// and renames it over path.
+func writeFileAtomicPreservingOwner(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".settings-*.json")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(mode); err != nil {
+		return err
+	}
+	if info, err := os.Stat(path); err == nil {
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+			if err := tmp.Chown(int(stat.Uid), int(stat.Gid)); err != nil {
+				if !errors.Is(err, syscall.EPERM) || uint32(os.Geteuid()) != stat.Uid {
+					return fmt.Errorf("preserve owner of %s: %w", path, err)
+				}
+			}
+		}
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	committed = true
 	return nil
 }
 
@@ -938,23 +1023,13 @@ func clearHeartbeat() {
 	if !settingsCacheLoaded {
 		return
 	}
+	refreshSettingsCacheFromDiskIfPresentLocked()
 	if settingsCache.Heartbeat == nil {
 		return
 	}
 	settingsCache.Heartbeat = nil
-	data, err := json.Marshal(settingsCache)
-	if err != nil {
-		log.Printf("[SETTINGS] failed to marshal settings while clearing heartbeat: %v", err)
-		return
-	}
-	path := settingsFilePath()
-	if err := ensureRuntimeDir(path, 0o750); err != nil {
-		log.Printf("[SETTINGS] failed to prepare settings directory while clearing heartbeat: %v", err)
-		return
-	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		log.Printf("[SETTINGS] failed to write settings while clearing heartbeat: %v", err)
-		return
+	if err := saveSettingsLocked(settingsCache); err != nil {
+		log.Printf("[SETTINGS] failed to clear heartbeat: %v", err)
 	}
 }
 
