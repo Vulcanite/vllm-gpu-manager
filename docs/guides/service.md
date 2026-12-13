@@ -37,6 +37,16 @@ A non-loopback `--host` without a password is rejected. On a trusted network you
 
 The Hugging Face cache, Hugging Face token and vLLM API key are not service settings; set them with `sudo vllm-manager settings set` or in the dashboard.
 
+The unit is sandboxed with `ProtectSystem=strict`, `ProtectHome=read-only` and `PrivateTmp=true`; only `/var/lib/vllm-manager` is writable. If you move the Hugging Face cache elsewhere, allow it with a drop-in, or `doctor` reports the cache as not writable and the service does not start:
+
+```bash
+sudo systemctl edit vllm-manager
+# add:
+# [Service]
+# ReadWritePaths=/data/hf-cache
+sudo systemctl restart vllm-manager
+```
+
 ### Start and inspect
 
 ```bash
@@ -65,6 +75,10 @@ Restart=on-failure
 RestartSec=5s
 UMask=0027
 NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vllm-manager
+ProtectHome=read-only
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
