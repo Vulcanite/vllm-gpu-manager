@@ -241,7 +241,7 @@ VLLM_MANAGER_PASSWORD='change-me' ./manager.sh start 8080 --host 0.0.0.0
 ./manager.sh start 8080 --ask-password --no-proxy
 ./manager.sh start 8080 --ask-password --https
 ./manager.sh start 8080 --ask-password --monitoring
-./manager.sh start 8080 --ask-password --monitoring --monitoring-targets-file monitoring/vllm-targets.yml
+./manager.sh start 8080 --ask-password --monitoring --monitoring-targets-file monitoring/runtime/vllm-targets.yml
 ./manager.sh status
 ./manager.sh stop
 ./manager.sh restart
@@ -249,7 +249,7 @@ VLLM_MANAGER_PASSWORD='change-me' ./manager.sh start 8080 --host 0.0.0.0
 
 Logs are written to `vllm-manager.log` when started through `manager.sh`.
 
-When `--monitoring` is set without `--monitoring-targets-file`, a portable/source binary uses `monitoring/vllm-targets.yml`. A packaged binary uses `/var/lib/vllm-manager/monitoring/vllm-targets.yml`.
+When `--monitoring` is set without `--monitoring-targets-file`, a portable/source binary uses `monitoring/runtime/vllm-targets.yml`, the directory `scripts/setup-monitoring.sh` mounts into Prometheus. A packaged binary uses `/var/lib/vllm-manager/monitoring/vllm-targets.yml`.
 
 The dashboard password comes from `VLLM_MANAGER_PASSWORD` or, with `--ask-password` (or automatically for a non-loopback `--host` on a terminal), a hidden prompt. The helper passes it to the binary in the environment, never on its command line. A password given as a positional argument still works but is visible to other users in `ps`, and the helper warns about it.
 
@@ -448,7 +448,7 @@ The setup downloads pinned revisions of [NVIDIA DCGM Dashboard 22515](https://gr
 Start the dashboard with monitoring target sync enabled:
 
 ```bash
-./vllm-manager --dashboard --port 9090 --monitoring --monitoring-targets-file monitoring/vllm-targets.yml
+./vllm-manager --dashboard --port 9090 --monitoring --monitoring-targets-file monitoring/runtime/vllm-targets.yml
 ```
 
 When `--monitoring` is set, the dashboard mirrors running managed vLLM containers into the Prometheus file-SD target file. Stopped or removed containers are removed from the target file, but history remains in the named `vllm-manager-prometheus-data` volume. Grafana state is stored in `vllm-manager-grafana-data`. Neither volume is removed automatically.
