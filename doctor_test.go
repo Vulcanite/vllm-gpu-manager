@@ -100,3 +100,15 @@ func TestRunDoctorTreatsMissingVLLMImageAsWarning(t *testing.T) {
 	}
 	t.Fatalf("runDoctor() missing optional image warning: %+v", report)
 }
+
+func TestServerBindExposureWarning(t *testing.T) {
+	if _, warn := serverBindExposureWarning(Settings{ServerBindIP: "0.0.0.0"}); !warn {
+		t.Fatal("0.0.0.0 without a key should warn")
+	}
+	if _, warn := serverBindExposureWarning(Settings{ServerBindIP: "0.0.0.0", VLLMAPIKey: "k"}); warn {
+		t.Fatal("0.0.0.0 with a key should not warn")
+	}
+	if _, warn := serverBindExposureWarning(Settings{ServerBindIP: "127.0.0.1"}); warn {
+		t.Fatal("loopback should not warn")
+	}
+}

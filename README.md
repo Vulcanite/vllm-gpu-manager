@@ -292,7 +292,7 @@ Portable/source runs store settings in `settings.json` under the current working
   "enable_cuda_compatibility": false,
   "hf_hub_offline": false,
   "vllm_image": "vllm/vllm-openai:v0.23.0",
-  "server_bind_ip": "0.0.0.0",
+  "server_bind_ip": "127.0.0.1",
   "routing_table": {
     "Qwen/Qwen2.5-Coder-7B-Instruct": 8080
   }
@@ -303,7 +303,9 @@ Portable/source runs store settings in `settings.json` under the current working
 
 `hf_cache` is the Hugging Face home directory, not the `hub` directory itself. If a user enters a path ending in `/hub`, the backend normalizes it to the parent directory.
 
-`vllm_api_key` is optional. In proxy mode, the manager passes it to newly created serving containers as `--api-key <value>` and rewrites proxied upstream requests to use it. Outside proxy mode, direct OpenAI-compatible clients must send `Authorization: Bearer <value>` for containers launched with the global key. Existing containers keep the command they were created with; recreate a container to apply a changed key.
+`vllm_api_key` is optional. In proxy mode, the manager passes it to newly created serving containers as the `VLLM_API_KEY` environment variable (kept out of the process command line) and rewrites proxied upstream requests to use it. Outside proxy mode, direct OpenAI-compatible clients must send `Authorization: Bearer <value>` for containers launched with the global key. Existing containers keep the command they were created with; recreate a container to apply a changed key.
+
+`server_bind_ip` is the host address model containers publish their port on outside proxy mode, including every CLI launch. It defaults to `127.0.0.1`. Set `0.0.0.0` (or a specific interface address) to reach models from other machines, and set `vllm_api_key` when you do: without a key those servers accept unauthenticated requests. `vllm-manager doctor` warns about that combination. Existing settings files keep their current value.
 
 `server_api_keys` stores optional per-container API key overrides for containers launched outside proxy mode. The keys are indexed by managed container name and are not used as proxy client keys.
 

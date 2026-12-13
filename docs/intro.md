@@ -56,7 +56,7 @@ graph TD
 ```
 
 - **Proxy mode** (default): model containers listen only on `127.0.0.1`. Clients call `http://<host>:9090/v1` with a proxy API key, and the manager forwards each request to the container named in its `model` field. See [Proxy & routing](./guides/proxy.md).
-- **Direct mode** (`--no-proxy`, and all CLI launches): containers listen on `server_bind_ip` (default `0.0.0.0`) and clients call each port directly, optionally with a vLLM `--api-key`.
+- **Direct mode** (`--no-proxy`, and all CLI launches): containers listen on `server_bind_ip` (default `127.0.0.1`) and clients call each port directly, optionally with a vLLM `--api-key`.
 
 ### The Hugging Face cache
 

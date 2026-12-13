@@ -782,7 +782,7 @@ func GetVLLMContainerNames() ([]string, error) {
 func normalizeHostBindIP(hostBindIP string) (netip.Addr, error) {
 	hostBindIP = strings.TrimSpace(hostBindIP)
 	if hostBindIP == "" {
-		hostBindIP = "0.0.0.0"
+		hostBindIP = "127.0.0.1"
 	}
 	return ValidateLocalBindIP(hostBindIP)
 }

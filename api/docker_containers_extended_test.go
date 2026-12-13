@@ -115,7 +115,7 @@ func TestNormalizeHostBindIP(t *testing.T) {
 		{"127.0.0.1", "127.0.0.1", false},
 		{"0.0.0.0", "0.0.0.0", false},
 		{"::1", "::1", false},
-		{"", "0.0.0.0", false},
+		{"", "127.0.0.1", false},
 		{"invalid-ip", "", true},
 		{"999.999.999.999", "", true},
 	}

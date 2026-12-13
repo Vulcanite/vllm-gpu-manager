@@ -39,7 +39,7 @@ install -d -o vllm-manager -g vllm-manager -m 0750 \
   /var/lib/vllm-manager/.cache/huggingface
 if [ ! -e /var/lib/vllm-manager/settings.json ]; then
   cat > /var/lib/vllm-manager/settings.json <<'EOF'
-{"hf_cache":"/var/lib/vllm-manager/.cache/huggingface","vllm_image":"vllm/vllm-openai:v0.23.0","server_bind_ip":"0.0.0.0","routing_table":{}}
+{"hf_cache":"/var/lib/vllm-manager/.cache/huggingface","vllm_image":"vllm/vllm-openai:v0.23.0","server_bind_ip":"127.0.0.1","routing_table":{}}
 EOF
   chown vllm-manager:vllm-manager /var/lib/vllm-manager/settings.json
   chmod 0600 /var/lib/vllm-manager/settings.json

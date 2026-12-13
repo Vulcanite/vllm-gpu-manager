@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -161,6 +162,11 @@ func runDoctor() doctorReport {
 			add("vLLM image", doctorPass, settings.VLLMImage+" is available locally", false)
 		}
 	}
+	if detail, warn := serverBindExposureWarning(settings); warn {
+		add("Model server exposure", doctorWarn, detail, false)
+	} else {
+		add("Model server exposure", doctorPass, detail, false)
+	}
 	checkSettingsPermissions(&checks)
 	checkDashboardCerts(&checks)
 
@@ -172,6 +178,21 @@ func runDoctor() doctorReport {
 		}
 	}
 	return doctorReport{Checks: checks, OK: ok}
+}
+
+// serverBindExposureWarning reports whether model servers would listen on a
+// non-loopback address without a vLLM API key, i.e. unauthenticated on the
+// network for direct (CLI or --no-proxy) launches.
+func serverBindExposureWarning(s Settings) (string, bool) {
+	bindIP := strings.TrimSpace(s.ServerBindIP)
+	addr, err := netip.ParseAddr(bindIP)
+	if err != nil || addr.IsLoopback() {
+		return fmt.Sprintf("model servers bind to %s", bindIP), false
+	}
+	if strings.TrimSpace(s.VLLMAPIKey) != "" {
+		return fmt.Sprintf("model servers bind to %s and require the vLLM API key", bindIP), false
+	}
+	return fmt.Sprintf("server_bind_ip is %s and no vLLM API key is set: directly launched model servers are reachable without authentication; set a key (settings set --vllm-api-key) or bind to 127.0.0.1", bindIP), true
 }
 
 func dockerNVIDIASignal() (string, bool) {

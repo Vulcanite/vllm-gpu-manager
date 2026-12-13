@@ -43,7 +43,7 @@ vllm-manager model start Qwen/Qwen2.5-Coder-32B-Instruct \
   --port 8080 --gpus 2 --kv-cache-dtype fp8
 ```
 
-CLI launches are always direct: the container listens on `server_bind_ip` (default `0.0.0.0`, or `--bind-ip`) and uses the global vLLM API key from `settings set --vllm-api-key`, if one is set.
+CLI launches are always direct: the container listens on `server_bind_ip` (default `127.0.0.1`, or `--bind-ip`) and uses the global vLLM API key from `settings set --vllm-api-key`, if one is set.
 
 </TabItem>
 </Tabs>

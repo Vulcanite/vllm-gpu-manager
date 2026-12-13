@@ -124,3 +124,17 @@ func TestSaveSettingsPreservesFileOwner(t *testing.T) {
 		t.Fatalf("owner=%d:%d mode=%v, want 4321:4322 0600", st.Uid, st.Gid, info.Mode().Perm())
 	}
 }
+
+func TestDefaultServerBindIPIsLoopbackAndExistingValueKept(t *testing.T) {
+	if got := defaultSettings().ServerBindIP; got != "127.0.0.1" {
+		t.Fatalf("default ServerBindIP=%q, want 127.0.0.1", got)
+	}
+	t.Chdir(t.TempDir())
+	resetSettingsCache(t, Settings{}, false)
+	if err := os.WriteFile(settingsFilePath(), []byte(`{"server_bind_ip":"0.0.0.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := getSettings().ServerBindIP; got != "0.0.0.0" {
+		t.Fatalf("ServerBindIP=%q, want existing 0.0.0.0 preserved", got)
+	}
+}

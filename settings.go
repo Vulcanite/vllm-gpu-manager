@@ -113,13 +113,19 @@ var (
 	settingsLoadErr error
 )
 
+// defaultServerBindIP is where model containers publish their port when no
+// server_bind_ip is configured. Loopback, because with no vLLM API key (the
+// default) a LAN-reachable model server is unauthenticated. Existing settings
+// files keep whatever they already contain.
+const defaultServerBindIP = "127.0.0.1"
+
 func defaultSettings() Settings {
 	home, err := os.UserHomeDir()
 	defaultCache := "/root/.cache/huggingface"
 	if err == nil {
 		defaultCache = home + "/.cache/huggingface"
 	}
-	return Settings{HFCache: defaultCache, ServerBindIP: "0.0.0.0", RoutingTable: make(map[string]int)}
+	return Settings{HFCache: defaultCache, ServerBindIP: defaultServerBindIP, RoutingTable: make(map[string]int)}
 }
 
 func cloneRoutingTable(table map[string]int) map[string]int {
@@ -182,7 +188,7 @@ func normalizeSettings(s Settings) Settings {
 		s.VLLMImage = api.DefaultVLLMImage
 	}
 	if strings.TrimSpace(s.ServerBindIP) == "" {
-		s.ServerBindIP = "0.0.0.0"
+		s.ServerBindIP = defaultServerBindIP
 	}
 	api.VLLMImage = s.VLLMImage
 	return s
@@ -458,7 +464,7 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 	if req.ServerBindIP != nil {
 		bindIP := strings.TrimSpace(*req.ServerBindIP)
 		if bindIP == "" {
-			bindIP = "0.0.0.0"
+			bindIP = defaultServerBindIP
 		}
 		addr, err := api.ValidateLocalBindIP(bindIP)
 		if err != nil {
