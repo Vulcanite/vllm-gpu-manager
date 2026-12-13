@@ -728,14 +728,20 @@ func cliModelDownload(args []string, opts cliOptions) error {
 }
 
 func newModelDownloadCommand(opts *cliOptions) *cobra.Command {
-	return &cobra.Command{
+	var force bool
+	cmd := &cobra.Command{
 		Use:   "download <model>",
 		Short: "Download a model into the configured cache",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if err := guardMutation(force, "model download"); err != nil {
+				return err
+			}
 			return cliModelDownload(args, *opts)
 		},
 	}
+	cmd.Flags().BoolVar(&force, "force", false, "run the command even if the dashboard is running")
+	return cmd
 }
 
 func cliModelProgress(args []string, opts cliOptions) error {

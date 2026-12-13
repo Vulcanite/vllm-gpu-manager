@@ -34,7 +34,7 @@ These start the web dashboard instead of running a command:
 vllm-manager --dashboard [--host <ip>] [--port <port>] [--https] [--no-proxy] [--monitoring] [--insecure-no-auth]
 ```
 
-Lifecycle commands (`model start/stop/restart/remove`, `cache delete`, `settings set`) refuse to run while the dashboard is running, so two processes do not change the same state. Pass `--force` to run them anyway.
+Lifecycle commands (`model start/stop/restart/remove/download`, `cache delete`, `settings set`) refuse to run while the dashboard is running, so two processes do not change the same state. Pass `--force` to run them anyway.
 
 ---
 
