@@ -22,6 +22,11 @@ type modelKVCacheEstimate struct {
 	DefaultMaxModelLen int
 	ModelType          string
 	IsMultimodal       bool
+	// MLALatentDim is kv_lora_rank + qk_rope_head_dim for DeepSeek-style
+	// multi-head latent attention (0 otherwise). vLLM v0.23.0 caches one
+	// latent vector of this size per token per layer, replicated on every
+	// TP rank (ModelConfig.get_num_kv_heads returns 1 under MLA).
+	MLALatentDim int
 }
 
 const (
@@ -97,6 +102,13 @@ func (estimate modelKVCacheEstimate) fullBytesPerToken() uint64 {
 	if !estimate.isComplete() {
 		return 0
 	}
+	if estimate.MLALatentDim > 0 {
+		value, ok := checkedMulUint64(uint64(estimate.Layers), uint64(estimate.MLALatentDim), uint64(estimate.DTypeBytes))
+		if !ok {
+			return 0
+		}
+		return value
+	}
 	value, ok := checkedMulUint64(
 		2,
 		uint64(estimate.Layers),
@@ -113,6 +125,14 @@ func (estimate modelKVCacheEstimate) fullBytesPerToken() uint64 {
 func (estimate modelKVCacheEstimate) bytesPerTokenPerGPU(tensorParallelSize int) (uint64, error) {
 	if !estimate.isComplete() || tensorParallelSize <= 0 {
 		return 0, nil
+	}
+	if estimate.MLALatentDim > 0 {
+		// The latent cache is replicated, not sharded, across TP ranks.
+		value, ok := checkedMulUint64(uint64(estimate.Layers), uint64(estimate.MLALatentDim), uint64(estimate.DTypeBytes))
+		if !ok {
+			return 0, validationError("KV cache size estimate overflows uint64 before applying max_model_len")
+		}
+		return value, nil
 	}
 
 	kvHeadsPerGPU := ceilDiv(estimate.KeyValueHeads, tensorParallelSize)
@@ -165,6 +185,9 @@ func (estimate modelKVCacheEstimate) tpHeadsCompatible(attnHeads, tp int) error 
 }
 
 func (estimate modelKVCacheEstimate) requiresDivisibleKVHeads() bool {
+	if estimate.MLALatentDim > 0 {
+		return false
+	}
 	return !strings.EqualFold(strings.TrimSpace(estimate.ModelType), "deepseek_v4")
 }
 
@@ -483,6 +506,15 @@ func readModelKVCacheEstimate(data []byte) (modelKVCacheEstimate, error) {
 	dtype := ""
 	if value, ok := getConfigString(config, root, "torch_dtype", "dtype"); ok {
 		dtype = value
+	}
+
+	// DeepSeek-V2/V3-style MLA (vLLM is_deepseek_mla: kv_lora_rank set and
+	// no DeepSeek-V4 compress_ratios).
+	if kvLoraRank, ok := getConfigInt(config, root, "kv_lora_rank"); ok && kvLoraRank > 0 {
+		if _, isV4 := config["compress_ratios"]; !isV4 {
+			qkRope, _ := getConfigInt(config, root, "qk_rope_head_dim")
+			estimate.MLALatentDim = kvLoraRank + qkRope
+		}
 	}
 
 	estimate.Layers = layers
