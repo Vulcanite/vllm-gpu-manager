@@ -62,10 +62,26 @@ fi
 chown root:vllm-manager /etc/vllm-manager/service.env
 chmod 0640 /etc/vllm-manager/service.env
 
+# An upgrade is deb "configure <old-version>" or rpm "$1 >= 2".
+is_upgrade=0
+case "${1:-}" in
+  configure) [ -n "${2:-}" ] && is_upgrade=1 ;;
+  [0-9]*) [ "$1" -ge 2 ] && is_upgrade=1 ;;
+esac
+
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
+  if [ "$is_upgrade" -eq 1 ]; then
+    # Restart a running service onto the new binary; leave a stopped one
+    # stopped. preremove does not stop the service on upgrade.
+    systemctl try-restart vllm-manager.service >/dev/null 2>&1 || true
+  fi
 fi
 
-printf '%s\n' 'vllm-manager installed but not enabled.'
-printf '%s\n' 'Configure it with: sudo vllm-manager service configure'
-printf '%s\n' 'Start it with: sudo systemctl enable --now vllm-manager'
+if [ "$is_upgrade" -eq 1 ]; then
+  printf '%s\n' 'vllm-manager upgraded; a running service was restarted.'
+else
+  printf '%s\n' 'vllm-manager installed but not enabled.'
+  printf '%s\n' 'Configure it with: sudo vllm-manager service configure'
+  printf '%s\n' 'Start it with: sudo systemctl enable --now vllm-manager'
+fi
