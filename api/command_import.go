@@ -124,6 +124,14 @@ var dockerValueFlags = map[string]struct{}{
 	"--pull": {}, "--platform": {}, "--env-file": {}, "--label": {}, "-l": {},
 }
 
+// dockerIgnoredValueFlags are common docker run flags that take a value the
+// manager doesn't import (it owns resources and naming). They are listed so
+// their value is never mistaken for the image.
+var dockerIgnoredValueFlags = map[string]struct{}{
+	"--cpus": {}, "--memory": {}, "-m": {}, "--net": {}, "-u": {}, "--memory-swap": {},
+	"--cpuset-cpus": {}, "--gpus-opts": {}, "--log-driver": {}, "--log-opt": {}, "--stop-timeout": {},
+}
+
 var dockerBoolFlags = map[string]struct{}{
 	"-d": {}, "--detach": {}, "--rm": {}, "--privileged": {}, "--init": {}, "-it": {}, "-i": {}, "-t": {},
 }
@@ -239,6 +247,31 @@ func (b *importedCommandBuilder) parseDockerRun(tokens []string) error {
 				i++
 			}
 			b.handleDockerValue(flag, value)
+			continue
+		}
+
+		if _, ok := dockerIgnoredValueFlags[flag]; ok {
+			if !hasInlineValue {
+				if i+1 >= len(tokens) {
+					return validationError("%s requires a value", flag)
+				}
+				token = token + " " + tokens[i+1]
+				i++
+			}
+			b.result.Unsupported = append(b.result.Unsupported, token)
+			continue
+		}
+
+		// Unknown flag: if it has no inline value and the next token isn't a
+		// flag, assume the next token is its value so it can't be taken for
+		// the image.
+		if !hasInlineValue && i+1 < len(tokens) && !strings.HasPrefix(tokens[i+1], "-") {
+			next := tokens[i+1]
+			if strings.ContainsAny(next, "/:") {
+				b.result.Warnings = append(b.result.Warnings, fmt.Sprintf("Unknown Docker flag %s: guessed that %q is its value, not the image; check the imported image.", flag, next))
+			}
+			b.result.Unsupported = append(b.result.Unsupported, token+" "+next)
+			i++
 			continue
 		}
 
