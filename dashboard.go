@@ -853,6 +853,10 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 			return
 		}
 		logs, err := api.GetContainerLogs(containerID)
+		if errors.Is(err, api.ErrContainerNotFound) {
+			writeJSONError(w, http.StatusNotFound, "container not found")
+			return
+		}
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to fetch logs: %v", err))
 			return
@@ -868,6 +872,14 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 		containerID := r.URL.Query().Get("container_id")
 		if containerID == "" {
 			writeJSONError(w, http.StatusBadRequest, "container_id is required")
+			return
+		}
+		if err := api.CheckManagedContainer(r.Context(), containerID); err != nil {
+			if errors.Is(err, api.ErrContainerNotFound) {
+				writeJSONError(w, http.StatusNotFound, "container not found")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to inspect container: %v", err))
 			return
 		}
 

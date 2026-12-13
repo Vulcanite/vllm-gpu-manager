@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -129,17 +130,46 @@ func dockerContainerLogs(ctx context.Context, cli *dockerclient.Client, containe
 // GetContainerLogs fetches logs for a container. For running containers it
 // returns the last 200 lines (like tail -200). For stopped/exited containers
 // it returns all logs since there won't be any more.
+// ErrContainerNotFound is returned by the log functions when the container
+// does not exist or is not managed by vllm-manager; the dashboard must not
+// read logs of arbitrary containers on the host.
+var ErrContainerNotFound = errors.New("container not found")
+
+// inspectManagedContainer inspects a container and returns
+// ErrContainerNotFound unless it exists and carries the managed labels.
+func inspectManagedContainer(ctx context.Context, cli *dockerclient.Client, containerID string) (container.InspectResponse, error) {
+	info, err := inspectContainer(ctx, cli, containerID)
+	if err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return container.InspectResponse{}, fmt.Errorf("%w: %s", ErrContainerNotFound, containerID)
+		}
+		return container.InspectResponse{}, err
+	}
+	if !isManagedContainer(containerLabels(info)) {
+		return container.InspectResponse{}, fmt.Errorf("%w: %s", ErrContainerNotFound, containerID)
+	}
+	return info, nil
+}
+
+// CheckManagedContainer returns ErrContainerNotFound unless containerID names
+// a container managed by vllm-manager.
+func CheckManagedContainer(ctx context.Context, containerID string) error {
+	return withDockerClientCtx(ctx, func(ctx context.Context, cli *dockerclient.Client) error {
+		_, err := inspectManagedContainer(ctx, cli, containerID)
+		return err
+	})
+}
+
 func GetContainerLogs(containerID string) (string, error) {
 	var result string
 	err := withDockerClient(execTimeoutShort, func(ctx context.Context, cli *dockerclient.Client) error {
-		// Check if the container is still running.
-		info, err := cli.ContainerInspect(ctx, containerID, dockerclient.ContainerInspectOptions{})
+		info, err := inspectManagedContainer(ctx, cli, containerID)
 		if err != nil {
 			return err
 		}
 
 		tail := "all"
-		if info.Container.State != nil && info.Container.State.Running {
+		if info.State != nil && info.State.Running {
 			tail = "200"
 		}
 
@@ -182,6 +212,9 @@ func StreamContainerLogs(ctx context.Context, containerID string) <-chan LogChun
 		defer close(ch)
 
 		err := withDockerClientCtx(ctx, func(ctx context.Context, cli *dockerclient.Client) error {
+			if _, err := inspectManagedContainer(ctx, cli, containerID); err != nil {
+				return err
+			}
 			logs, err := cli.ContainerLogs(ctx, containerID, dockerclient.ContainerLogsOptions{
 				ShowStdout: true,
 				ShowStderr: true,
