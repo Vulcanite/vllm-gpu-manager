@@ -37,7 +37,8 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  # Pull request builds get their own group so they cannot cancel a deployment.
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
   cancel-in-progress: true
 
 jobs:
