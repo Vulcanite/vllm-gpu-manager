@@ -41,19 +41,10 @@ Containers started outside the manager are ignored by the model list, but their 
 
 ### Proxy mode and direct mode
 
-```mermaid
-graph TD
-    subgraph Proxy mode, the default
-        ClientP[Client] -->|Bearer proxy key| GW[Dashboard :9090 /v1]
-        GW -->|127.0.0.1:8080| C1[Model 1]
-        GW -->|127.0.0.1:8081| C2[Model 2]
-    end
-
-    subgraph Direct mode, --no-proxy
-        ClientD1[Client] -->|:8080| C3[Model 1]
-        ClientD2[Client] -->|:8081| C4[Model 2]
-    end
-```
+<div className="diagram-container">
+  <img src="/vllm-gpu-manager/img/diagrams/serving-modes.png" alt="Proxy mode and direct mode" />
+  <div className="diagram-caption">Proxy mode: one endpoint for every model. Direct mode: one port per model.</div>
+</div>
 
 - **Proxy mode** (default): model containers listen only on `127.0.0.1`. Clients call `http://<host>:9090/v1` with a proxy API key, and the manager forwards each request to the container named in its `model` field. See [Proxy & routing](./guides/proxy.md).
 - **Direct mode** (`--no-proxy`, and all CLI launches): containers listen on `server_bind_ip` (default `0.0.0.0`) and clients call each port directly, optionally with a vLLM `--api-key`.

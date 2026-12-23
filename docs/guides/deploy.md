@@ -8,7 +8,7 @@ import TabItem from '@theme/TabItem';
 
 # Deploy models
 
-A model must be [downloaded](./downloads.md) before it can start; the memory check reads its files from the cache.
+A model must be [downloaded](./downloads.md) before it can start; the memory check reads its files from the cache. If the vLLM image is not on the host yet, the first launch pulls it, which can take several minutes; other launches are not blocked meanwhile.
 
 ## Optional Best fit autofill
 
@@ -79,7 +79,9 @@ Prefix caching is on by default in the dashboard form (vLLM's own default).
 <Tabs groupId="interface">
 <TabItem value="web" label="Dashboard" default>
 
-The **Models** page lists managed containers with **Restart**/**Start**, **Stop** and **Remove**. **Logs** streams the container's output live (Server-Sent Events from `/api/models/logs/stream`); closing it stops the stream.
+The **Models** page lists managed containers with **Restart**/**Start**, **Stop** and **Remove**. **Logs** streams the container's output live (Server-Sent Events from `/api/models/logs/stream`); closing it stops the stream. For a stopped container it shows the last 2,000 lines.
+
+**Edit** on a stopped server opens its launch settings; **Update Server** then starts a new container with your changes. The old container is removed only after the new one has started. If the start fails, the old one is kept.
 
 <div className="screenshot-card">
   <div className="screenshot-header">
@@ -103,5 +105,7 @@ vllm-manager model remove --container-id <id>       # remove a stopped container
 </Tabs>
 
 A restart reuses the original launch settings and runs the GPU and memory checks again, so it cannot take a GPU another model claimed while this one was stopped.
+
+New model containers keep at most three log files of 50 MB each when Docker uses the `json-file` or `local` log driver. Containers created before v1.3.0 keep their old log settings until they are recreated.
 
 While the dashboard is running, lifecycle CLI commands refuse to run (to avoid two writers) unless you pass `--force`.

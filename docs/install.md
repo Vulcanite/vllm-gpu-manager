@@ -94,6 +94,8 @@ The `.deb` and `.rpm` packages install:
 - `/var/lib/vllm-manager/` (settings, audit log, certificates and the default model cache)
 - helper scripts in `/usr/share/vllm-manager/scripts/`
 
+The service account owns the settings, so run the `model`, `cache` and `settings` commands of a packaged install with `sudo`.
+
 To run the dashboard as a service, see [Run as a service](./guides/service.md).
 
 ## Check the host
@@ -118,3 +120,5 @@ Example output (sample data):
 | PASS | Hugging Face cache | Directory is readable and writable |
 
 The dashboard and the `gpu`, `model` and `cache` commands run the same checks before they start, and stop if a required one fails. `help`, `version`, `doctor`, `settings` and `service` always run, so you can repair a broken setup.
+
+If `settings.json` is damaged or cannot be read, the dashboard and the `model`, `cache` and `settings` commands stop with an error and leave the file unchanged. See [If `settings.json` cannot be read](./reference/settings.md#if-settingsjson-cannot-be-read).

@@ -25,11 +25,11 @@ Which NVIDIA GPUs support which precisions. vLLM itself sets the real limits; th
 ## Quantization Support Matrix
 
 ### 1. FP8 (W8A8 / E4M3 / E5M2)
-- **Requirements**: NVIDIA Compute Capability $\ge 8.9$ (Ada Lovelace, Hopper, Blackwell).
+- **Requirements**: NVIDIA Compute Capability ≥ 8.9 (Ada Lovelace, Hopper, Blackwell).
 - **What the manager does**: an FP8 model on a GPU below 8.9 is refused before launch and before download, instead of failing inside vLLM.
 
 ### 2. AWQ & GPTQ (4-Bit Weight Quantization)
-- **Requirements**: Supported on Compute Capability $\ge 7.0$ (Volta and newer).
+- **Requirements**: Supported on Compute Capability ≥ 7.0 (Volta and newer).
 - **Effect**: roughly a quarter of the 16-bit weight memory.
 
 ### 3. BF16 vs FP16

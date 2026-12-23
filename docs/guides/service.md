@@ -31,6 +31,8 @@ sudo vllm-manager service configure --host 0.0.0.0 --port 9090 --password-file /
 sudo vllm-manager service configure --https --monitoring
 ```
 
+The self-signed certificate is renewed when the dashboard starts with fewer than 90 days left on it.
+
 Other flags: `--proxy=false`, `--monitoring-targets-file <path>`, `--clear-password`, `--insecure-no-auth` and `--no-restart`.
 
 A non-loopback `--host` without a password is rejected. On a trusted network you can pass `--insecure-no-auth` instead; anyone who can reach the port then controls Docker on the host.
@@ -83,6 +85,8 @@ This keeps cached models and settings. To also remove model containers, cached w
 ```bash
 sudo /usr/share/vllm-manager/scripts/uninstall.sh
 ```
+
+If the Hugging Face cache is outside `/var/lib/vllm-manager`, the cleanup removes only the models you confirm and Hugging Face's own cache metadata. Other files there, such as datasets and tokens, are kept.
 
 </TabItem>
 <TabItem value="manager" label="manager.sh (standalone binary)">

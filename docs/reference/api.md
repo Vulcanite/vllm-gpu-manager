@@ -6,7 +6,7 @@ sidebar_position: 2
 
 # REST API Reference
 
-The vLLM GPU Manager web console communicates with the backend via JSON REST APIs under `/api`.
+The vLLM GPU Manager web console communicates with the backend via JSON REST APIs under `/api`. Request bodies are limited to 1 MiB unless an endpoint states a lower limit.
 
 ---
 
@@ -137,8 +137,12 @@ Start a new serving container with VRAM preflight checks.
 }
 ```
 
+To update a stopped server, also send its container ID as `replace_container_id`. The old container is removed only after the new one has started; if the start fails, the old one is kept.
+
+If the vLLM image is not on the host yet, it is pulled first and the request stays open until the pull ends (up to 1 hour).
+
 ### `POST /api/models/stop`
-Stop a serving container by port (`{"port": 8080}`).
+Stop a serving container by port (`{"port": 8080}`). Its route moves to another running copy of the same model, if there is one. A per-server API key is kept until the container is removed.
 
 ### `POST /api/models/restart`
 Restart an existing container by container ID (`{"container_id": "..."}`).
@@ -156,7 +160,7 @@ Report a download: `{"state": "running|succeeded|failed|stopped", "downloaded_by
 Purge a cached model directory (`{"model": "..."}`).
 
 ### `GET /api/models/logs/stream?container_id=<id>`
-Stream container stdout and stderr logs via Server-Sent Events (SSE).
+Stream container stdout and stderr logs via Server-Sent Events (SSE). For a stopped container, the last 2,000 lines are returned. A container the manager did not create returns an error.
 
 ---
 

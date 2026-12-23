@@ -36,6 +36,12 @@ kv_bytes_per_token = 2 × layers × ceil(kv_heads / tp_size) × head_dim × elem
 | `head_dim` | `head_dim`, or `hidden_size / num_attention_heads` |
 | `element_bytes` | 2 for 16-bit, 1 for an FP8 `--kv-cache-dtype` |
 
+Models with multi-head latent attention (MLA), such as DeepSeek V2 and V3, store one compressed vector per token and layer, and every GPU keeps a full copy:
+
+```text
+kv_bytes_per_token = layers × (kv_lora_rank + qk_rope_head_dim) × element_bytes
+```
+
 ## What is checked
 
 On every selected GPU:

@@ -69,7 +69,7 @@ Flags that would change what the container is allowed to do are not imported. Ea
 
 Other Docker flags are handled as follows:
 
-- `--gpus` and `-p` / `--publish` are read, to fill in the GPU selection and the port.
+- `--gpus` and `-p` / `--publish` are read, to fill in the GPU selection and the port. When `-p` publishes the container port set by `--port`, the host port is used.
 - `-v` / `--volume` is ignored with a warning, because the manager uses its configured Hugging Face cache.
 - `-e` / `--env` is not imported (a warning is shown), except `HF_HOME`, which is ignored without one.
 - Setup flags such as `-d`, `--rm`, `--name`, `--ipc` and `--shm-size` are ignored.

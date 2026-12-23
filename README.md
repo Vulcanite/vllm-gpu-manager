@@ -221,7 +221,7 @@ Run host checks before setup or after driver/Docker changes:
 
 `doctor` checks Linux, `nvidia-smi`, visible NVIDIA GPUs, driver-supported CUDA, Docker access, NVIDIA container runtime signals, Hugging Face cache access, and dashboard TLS files. The host CUDA toolkit (`nvcc`) is reported when present but remains optional for Docker-based serving.
 
-Dashboard startup and operational `gpu`, `model`, and `cache` commands run strict prerequisite checks first. They require Linux, at least one visible NVIDIA GPU, Docker API access, a successful short-lived Docker GPU provisioning probe, and a readable/writable Hugging Face cache. Help, version, doctor, settings, and service configuration remain available for diagnosis or repair. A missing local vLLM image is only a warning because Docker can pull it on first use.
+Dashboard startup and operational `gpu`, `model`, and `cache` commands run strict prerequisite checks first. They require Linux, at least one visible NVIDIA GPU, Docker API access, a successful short-lived Docker GPU provisioning probe, and a readable/writable Hugging Face cache. Help, version, doctor, settings, and service configuration remain available for diagnosis or repair. The dashboard and the `model`, `cache`, and `settings` commands stop with an error when `settings.json` is damaged or unreadable, and never overwrite it. A missing local vLLM image is only a warning because Docker can pull it on first use.
 
 Then open:
 
@@ -402,7 +402,7 @@ Optional launch parameters currently exposed by the UI/API:
 - validated extra vLLM flags imported from a command recipe
 - `--api-key` when a global vLLM API key or per-server key is configured
 
-The Deploy Server modal can import `docker run ...` and `vllm serve ...` command recipes. The manager parses supported fields into the normal launch form, ignores manager-owned Docker settings such as ports and cache mounts, blocks unsafe Docker options, and only preserves extra vLLM flags from a curated allowlist.
+The Deploy Server modal can import `docker run ...` and `vllm serve ...` command recipes. The manager parses supported fields into the normal launch form, ignores manager-owned Docker settings such as cache mounts, blocks unsafe Docker options, and only preserves extra vLLM flags from a curated allowlist.
 
 `--block-size` remains available through the CLI and validated Extra vLLM Args for imported or legacy launch configurations, but it is not shown as a dedicated GUI control.
 
@@ -504,7 +504,7 @@ The active model UI can restart existing model servers and remove stopped contai
 This is an internal utility. It provides:
 
 - Optional single-password dashboard authentication for the web UI and JSON APIs
-- Optional self-signed HTTPS termination on the dashboard port with `--https` (certificate auto-generated on first TLS run)
+- Optional self-signed HTTPS termination on the dashboard port with `--https` (certificate auto-generated on first TLS run, renewed at startup when fewer than 90 days remain)
 - Request-level `Authorization: Bearer <proxy_user_api_key>` for `/v1/` proxy endpoints
 
 Anyone who can access the web interface can inspect GPU state, start and stop model containers, trigger model downloads, delete cached models, and use configured Hugging Face or vLLM API keys indirectly.

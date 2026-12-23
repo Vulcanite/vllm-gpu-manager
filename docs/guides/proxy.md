@@ -50,6 +50,8 @@ curl -X POST http://localhost:9090/api/proxy-users/revoke \
 
 A model started in proxy mode adds one route automatically: its served model name if it has one, otherwise its Hugging Face id. The **Proxy Gateway** page shows the table.
 
+When you stop a model, its route is removed. If another copy of the same model is running in proxy mode, the route moves to that copy.
+
 Routes are checked against running containers: each name must be the routing name of the managed model on that port, so arbitrary aliases (for example `gpt-4o`) are rejected. To expose a different name, set the served model name when deploying.
 
 ```bash

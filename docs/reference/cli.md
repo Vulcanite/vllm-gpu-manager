@@ -118,6 +118,8 @@ Stop a running model server by port:
 vllm-manager model stop --port <port>
 ```
 
+If the proxy routed to this server and another copy of the model is running in proxy mode, the route moves to that copy.
+
 ### `model restart`
 Restart a running container or start an existing stopped container:
 

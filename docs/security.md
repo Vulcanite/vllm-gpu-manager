@@ -14,28 +14,16 @@ Security principles, isolation boundaries, authentication mechanisms, and operat
 
 vLLM GPU Manager is designed for **internal infrastructure operations** on trusted networks.
 
-```mermaid
-graph LR
-    subgraph Trusted Network
-        Admin[Administrator]
-        App[Internal App]
-    end
+<div className="diagram-container">
+  <img src="/vllm-gpu-manager/img/diagrams/security-boundaries.png" alt="Trusted network and host server" />
+  <div className="diagram-caption">Administrators sign in to the dashboard; apps use a proxy token.</div>
+</div>
 
-    subgraph Host Server
-        Proxy[OpenAI Proxy :9090]
-        vLLMDaemon[vLLM Manager Daemon]
-        DockerGroup[Docker Group (Root-equivalent)]
-        Containers[vLLM Containers]
-    end
+:::warning
 
-    Admin -->|Dashboard Auth Session| vLLMDaemon
-    App -->|Bearer Proxy Token| Proxy
-    Proxy --> Containers
-    vLLMDaemon --> DockerGroup
-```
+The `vllm-manager` service account belongs to the `docker` group. Docker socket access is effectively root-equivalent on Linux systems. Never expose unauthenticated dashboard ports to public untrusted networks.
 
-> [!WARNING]
-> The `vllm-manager` service account belongs to the `docker` group. Docker socket access is effectively root-equivalent on Linux systems. Never expose unauthenticated dashboard ports to public untrusted networks.
+:::
 
 ---
 
@@ -45,6 +33,7 @@ graph LR
 - When `VLLM_MANAGER_PASSWORD` is configured, the web UI and all `/api/*` endpoints require an authenticated session.
 - Each login mints a unique 256-bit session token stored server-side with a 24-hour expiry. Logout deletes that token, so a stolen cookie cannot be reused after sign-out.
 - Login is rate-limited to five failed attempts per client IP per minute (`429 Too Many Requests`).
+- Dashboard JSON request bodies are limited to 1 MiB.
 - Session verification looks up the cookie against the in-memory session table. Sessions do not survive a dashboard restart.
 - Without a password, the dashboard refuses to bind to a non-loopback address unless `--insecure-no-auth` (or `VLLM_MANAGER_INSECURE_NO_AUTH=true`) is set.
 - Without a password, `/api/*` only answers requests whose `Host` is `localhost`, an IP address, or a name in `VLLM_MANAGER_ALLOWED_HOSTS`. This blocks DNS rebinding, where a web page points its own hostname at `127.0.0.1` to reach a local dashboard.
@@ -60,9 +49,10 @@ graph LR
 
 Redaction is applied at specific points rather than to every log line:
 
-- **API error logs** pass through [`redactSensitive`](https://github.com/Vulcanite/vllm-gpu-manager/blob/master/http_helpers.go#L45), which scrubs `HF_TOKEN=`, `hf_token=`, `VLLM_API_KEY=`, `VLLM_MANAGER_PASSWORD=`, `--api-key` values, and `-H "Authorization: ..."` arguments.
+- **API error logs** pass through [`redactSensitive`](https://github.com/Vulcanite/vllm-gpu-manager/blob/master/http_helpers.go#L47), which scrubs `HF_TOKEN=`, `hf_token=`, `VLLM_API_KEY=`, `VLLM_MANAGER_PASSWORD=`, `--api-key` values, and `-H "Authorization: ..."` arguments.
 - **Docker API operation logs** redact `HF_TOKEN=` environment values and `--api-key` arguments before logging container commands.
 - **Audit log parameters** drop keys that look like secrets (`*api_key*`, `token`, `*_token`, and similar) before the event is written to `audit.log` (mode `0600`).
+- **Container logs** are only returned for containers created by the manager.
 
 Free-form error text stored in audit events is not passed through `redactSensitive`.
 
