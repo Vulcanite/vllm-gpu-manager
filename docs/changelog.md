@@ -13,26 +13,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [1.3.0] - 2026-12-24
 
-### Added
-- The Models page can edit and update a stopped server with new launch settings. The old container remains in place until the replacement starts successfully.
-- VRAM estimates now account for Multi-head Latent Attention (MLA) models, including DeepSeek V2 and V3.
-- Container logs for stopped servers are available through the dashboard and API.
-
 ### Changed
-- When the vLLM image is not installed, the first launch pulls it outside the global launch lock, allowing other operations to continue; command imports can also map published Docker ports.
+- **Upgrade note:** `POST /api/settings` rejects requests that still send `inference_api_key` or `clear_inference_api_key`. The proxy never used this key; a saved value is dropped at the next settings save.
+- Updating a stopped server keeps the old container in place until the replacement starts successfully.
+- When the vLLM image is not installed, the first launch pulls it outside the global launch lock, allowing other operations to continue. The pull can take up to 1 hour.
 - New model containers retain at most three 50 MB log files for Docker `json-file` or `local` logging.
+- Logs of a stopped container show the last 2,000 lines.
 - Stopping a proxy-enabled model moves its route to another running copy of the same model when available.
 - Audit logs rotate at 10 MB, retaining the latest and previous log file.
-- Generated HTTPS certificates are renewed automatically when fewer than 90 days remain.
+- Generated HTTPS certificates are renewed when the dashboard starts with fewer than 90 days remaining. Browsers then ask to trust the new certificate.
 
 ### Fixed
 - The dashboard and `model`, `cache`, and `settings` commands stop with an error instead of replacing damaged or unreadable `settings.json` files.
-- Updating a stopped server preserves it if the replacement fails to start, and keeps per-server API keys until the container is removed.
-- Unmanaged containers no longer expose logs through the container log API.
+- Settings saved with `sudo` stay readable by the service.
+- Saving settings no longer restores a revoked key or resets `proxy_max_body_bytes`.
+- Stopping a server keeps its per-server API key until the container is removed.
+- VRAM estimates now account for Multi-head Latent Attention (MLA) models, including DeepSeek V2 and V3.
+- Command import uses the published host port, reads quoted `--gpus` values, and accepts `python3 -m vllm...` commands.
+- The audit log page can read very long entries.
 - Cleanup for an external Hugging Face cache preserves unrelated datasets and tokens while removing managed cache metadata.
 
 ### Security
 - Dashboard JSON request bodies are limited to 1 MB to bound memory use.
+- The failed-login limit also holds when many attempts arrive at the same time.
 - Container log access is restricted to containers created by vLLM GPU Manager.
 
 ---
