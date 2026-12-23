@@ -26,6 +26,15 @@ func strictOperationalPreflight() error {
 	return fmt.Errorf("prerequisite check failed: %s; run `vllm-manager doctor` for details", strings.Join(failures, "; "))
 }
 
+// commandUsesSettings reports whether a command reads or writes settings.json.
+func commandUsesSettings(cmd *cobra.Command) bool {
+	if cmd == nil || cmd.HasSubCommands() {
+		return false
+	}
+	parts := strings.Fields(cmd.CommandPath())
+	return len(parts) >= 2 && (parts[1] == "model" || parts[1] == "cache" || parts[1] == "settings")
+}
+
 func commandRequiresOperationalPreflight(cmd *cobra.Command) bool {
 	if cmd == nil || cmd.HasSubCommands() {
 		return false

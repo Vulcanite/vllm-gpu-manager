@@ -3,12 +3,21 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+// maxAuditLogBytes is the size at which audit.log is moved to audit.log.1. One
+// older file is kept.
+const maxAuditLogBytes = 10 << 20
+
+var auditLogMu sync.Mutex
 
 type auditEvent struct {
 	Timestamp     time.Time              `json:"timestamp"`
@@ -46,6 +55,13 @@ func appendAuditEvent(event auditEvent) {
 		log.Printf("[AUDIT] failed to prepare audit directory: %v", err)
 		return
 	}
+	auditLogMu.Lock()
+	defer auditLogMu.Unlock()
+	if info, err := os.Stat(path); err == nil && info.Size() >= maxAuditLogBytes {
+		if err := os.Rename(path, path+".1"); err != nil {
+			log.Printf("[AUDIT] failed to rotate %s: %v", path, err)
+		}
+	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		log.Printf("[AUDIT] failed to open %s: %v", path, err)
@@ -63,30 +79,18 @@ func readAuditEvents(limit int) ([]auditEvent, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	file, err := os.Open(auditLogFilePath())
+	auditLogMu.Lock()
+	defer auditLogMu.Unlock()
+	events, err := readAuditFile(auditLogFilePath())
 	if err != nil {
-		if os.IsNotExist(err) {
-			return []auditEvent{}, nil
-		}
 		return nil, err
 	}
-	defer file.Close()
-
-	var events []auditEvent
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	if len(events) < limit {
+		older, err := readAuditFile(auditLogFilePath() + ".1")
+		if err != nil {
+			return nil, err
 		}
-		var event auditEvent
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
-			continue
-		}
-		events = append(events, event)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
+		events = append(older, events...)
 	}
 	if len(events) > limit {
 		events = events[len(events)-limit:]
@@ -95,6 +99,35 @@ func readAuditEvents(limit int) ([]auditEvent, error) {
 		events[i], events[j] = events[j], events[i]
 	}
 	return events, nil
+}
+
+// readAuditFile reads one audit file, oldest event first. Lines have no length
+// limit because a launch event can carry a long chat template.
+func readAuditFile(path string) ([]auditEvent, error) {
+	events := []auditEvent{}
+	file, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return events, nil
+		}
+		return nil, err
+	}
+	defer file.Close()
+
+	reader := bufio.NewReader(file)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		var event auditEvent
+		if json.Unmarshal(line, &event) == nil {
+			events = append(events, event)
+		}
+		if errors.Is(readErr, io.EOF) {
+			return events, nil
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+	}
 }
 
 func sanitizeAuditParams(params map[string]interface{}) map[string]interface{} {

@@ -42,7 +42,8 @@ type ImportedCommand struct {
 }
 
 type importedCommandBuilder struct {
-	result ImportedCommand
+	result         ImportedCommand
+	publishedPorts map[string]int // container port -> host port
 }
 
 type vllmFlagSpec struct {
@@ -160,7 +161,7 @@ func ParseImportedCommand(command string) (ImportedCommand, error) {
 		}
 	} else if len(tokens) >= 2 && tokens[0] == "vllm" && tokens[1] == "serve" {
 		builder.parseVLLMArgs(tokens[2:])
-	} else if len(tokens) >= 4 && tokens[0] == "python" && tokens[1] == "-m" && strings.HasPrefix(tokens[2], "vllm.") {
+	} else if len(tokens) >= 4 && (tokens[0] == "python" || tokens[0] == "python3") && tokens[1] == "-m" && strings.HasPrefix(tokens[2], "vllm.") {
 		builder.parseVLLMArgs(tokens[3:])
 	} else {
 		return ImportedCommand{}, validationError("command must start with docker run, vllm serve, or python -m vllm...")
@@ -269,7 +270,8 @@ func (b *importedCommandBuilder) handleDockerValue(flag string, value string) {
 }
 
 func (b *importedCommandBuilder) parseDockerGPUs(value string) {
-	value = strings.TrimSpace(value)
+	// Docker's documented form is '"device=0,1"', with quotes inside the value.
+	value = strings.Trim(strings.TrimSpace(value), `"`)
 	if value == "all" {
 		b.result.Fields.GPUIDs = "all"
 		return
@@ -306,6 +308,11 @@ func (b *importedCommandBuilder) parseDockerPort(value string) {
 	hostPort := parts[len(parts)-2]
 	if port, err := strconv.Atoi(hostPort); err == nil {
 		b.result.Fields.Port = port
+		if b.publishedPorts == nil {
+			b.publishedPorts = map[string]int{}
+		}
+		containerPort, _, _ := strings.Cut(parts[len(parts)-1], "/")
+		b.publishedPorts[containerPort] = port
 	}
 }
 
@@ -340,6 +347,11 @@ func (b *importedCommandBuilder) parseVLLMArgs(tokens []string) {
 				continue
 			}
 			setter(&b.result.Fields, value)
+			// --port is the port inside the container; clients use the host
+			// port it was published on.
+			if hostPort, ok := b.publishedPorts[strings.TrimSpace(value)]; ok && flag == "--port" {
+				b.result.Fields.Port = hostPort
+			}
 			continue
 		}
 		if setter, ok := managedVLLMBoolFlags[flag]; ok {

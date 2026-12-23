@@ -21,7 +21,11 @@ const (
 	execTimeoutShort = 10 * time.Second // ps, inspect, rm, image inspect
 	execTimeoutLong  = 30 * time.Second // stop
 	execTimeoutStart = 5 * time.Minute  // image pull + container create + start; bound for the model lock
+	execTimeoutPull  = time.Hour        // vLLM image pull (tens of GB), done without the model lock
 )
+
+// stoppedContainerLogLines bounds the log returned for a stopped container.
+const stoppedContainerLogLines = "2000"
 
 func dockerClient(ctx context.Context) (*dockerclient.Client, error) {
 	cli, err := dockerclient.New(dockerclient.FromEnv)
@@ -103,8 +107,28 @@ func ensureDockerImage(ctx context.Context, cli *dockerclient.Client, imageName 
 		return err
 	}
 	defer pull.Close()
-	_, err = io.Copy(io.Discard, pull)
-	return err
+	return pull.Wait(ctx)
+}
+
+// pullVLLMImage makes the configured vLLM image available locally. Callers must
+// not hold launchMu, because the pull can take many minutes.
+func pullVLLMImage() error {
+	return withDockerClient(execTimeoutPull, func(ctx context.Context, cli *dockerclient.Client) error {
+		return ensureDockerImage(ctx, cli, VLLMImage)
+	})
+}
+
+// serverLogConfig caps the log files of a model container. Drivers other than
+// json-file and local reject these options, so they keep the daemon's settings.
+func serverLogConfig(ctx context.Context, cli *dockerclient.Client) container.LogConfig {
+	result, err := cli.Info(ctx, dockerclient.InfoOptions{})
+	if err != nil || (result.Info.LoggingDriver != "json-file" && result.Info.LoggingDriver != "local") {
+		return container.LogConfig{}
+	}
+	return container.LogConfig{
+		Type:   result.Info.LoggingDriver,
+		Config: map[string]string{"max-size": "50m", "max-file": "3"},
+	}
 }
 
 func dockerContainerLogs(ctx context.Context, cli *dockerclient.Client, containerID string) string {
@@ -128,7 +152,7 @@ func dockerContainerLogs(ctx context.Context, cli *dockerclient.Client, containe
 
 // GetContainerLogs fetches logs for a container. For running containers it
 // returns the last 200 lines (like tail -200). For stopped/exited containers
-// it returns all logs since there won't be any more.
+// it returns the last stoppedContainerLogLines lines.
 func GetContainerLogs(containerID string) (string, error) {
 	var result string
 	err := withDockerClient(execTimeoutShort, func(ctx context.Context, cli *dockerclient.Client) error {
@@ -137,8 +161,11 @@ func GetContainerLogs(containerID string) (string, error) {
 		if err != nil {
 			return err
 		}
+		if !isManagedContainer(containerLabels(info.Container)) {
+			return validationError("container %s is not managed by vllm-manager", containerID)
+		}
 
-		tail := "all"
+		tail := stoppedContainerLogLines
 		if info.Container.State != nil && info.Container.State.Running {
 			tail = "200"
 		}
@@ -182,6 +209,13 @@ func StreamContainerLogs(ctx context.Context, containerID string) <-chan LogChun
 		defer close(ch)
 
 		err := withDockerClientCtx(ctx, func(ctx context.Context, cli *dockerclient.Client) error {
+			info, err := cli.ContainerInspect(ctx, containerID, dockerclient.ContainerInspectOptions{})
+			if err != nil {
+				return err
+			}
+			if !isManagedContainer(containerLabels(info.Container)) {
+				return validationError("container %s is not managed by vllm-manager", containerID)
+			}
 			logs, err := cli.ContainerLogs(ctx, containerID, dockerclient.ContainerLogsOptions{
 				ShowStdout: true,
 				ShowStderr: true,

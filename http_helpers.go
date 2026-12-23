@@ -261,8 +261,12 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	writeJSONError(w, status, err.Error())
 }
 
+// maxJSONBodyBytes bounds dashboard API requests, including the login request
+// that is read before authentication.
+const maxJSONBodyBytes = 1 << 20
+
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, value interface{}) bool {
-	decoder := json.NewDecoder(r.Body)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
