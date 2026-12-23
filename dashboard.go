@@ -58,6 +58,9 @@ type startModelRequest struct {
 	UseAPIKey                 bool     `json:"use_api_key"`
 	ServerAPIKey              string   `json:"server_api_key"`
 	ExtraVLLMArgs             []string `json:"extra_vllm_args"`
+	// ReplaceContainerID is the stopped container this launch updates. It is
+	// removed only after the new container has started.
+	ReplaceContainerID string `json:"replace_container_id,omitempty"`
 }
 
 func newDashboardMuxWithOptions(opts dashboardOptions) (*http.ServeMux, *dashboardAuth) {
@@ -187,8 +190,6 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 				ClearHFToken            bool    `json:"clear_hf_token"`
 				VLLMAPIKey              string  `json:"vllm_api_key"`
 				ClearVLLMAPIKey         bool    `json:"clear_vllm_api_key"`
-				InferenceAPIKey         string  `json:"inference_api_key"`
-				ClearInferenceAPIKey    bool    `json:"clear_inference_api_key"`
 				EnableCUDACompatibility *bool   `json:"enable_cuda_compatibility"`
 				HFHubOffline            *bool   `json:"hf_hub_offline"`
 				VLLMImage               *string `json:"vllm_image"`
@@ -204,8 +205,6 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 				ClearHFToken:            req.ClearHFToken,
 				VLLMAPIKey:              req.VLLMAPIKey,
 				ClearVLLMAPIKey:         req.ClearVLLMAPIKey,
-				InferenceAPIKey:         req.InferenceAPIKey,
-				ClearInferenceAPIKey:    req.ClearInferenceAPIKey,
 				EnableCUDACompatibility: req.EnableCUDACompatibility,
 				HFHubOffline:            req.HFHubOffline,
 				VLLMImage:               req.VLLMImage,
@@ -467,6 +466,21 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 			return
 		}
 
+		var replaced api.ActiveModel
+		req.ReplaceContainerID = strings.TrimSpace(req.ReplaceContainerID)
+		if req.ReplaceContainerID != "" {
+			model, ok, err := api.GetManagedModelByContainerID(req.ReplaceContainerID)
+			if err != nil {
+				writeAPIError(w, err)
+				return
+			}
+			if !ok || len(filterDashboardModels([]api.ActiveModel{model}, proxyEnabled)) == 0 {
+				writeJSONError(w, http.StatusNotFound, "container is not available in the current dashboard mode")
+				return
+			}
+			replaced = model
+		}
+
 		settings := getSettings()
 		hostBindIP := settings.ServerBindIP
 		containerExposure := api.ContainerExposureDirect
@@ -518,6 +532,7 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 			ContainerExposure:         containerExposure,
 			ServerAPIKey:              serverAPIKey,
 			ExtraVLLMArgs:             req.ExtraVLLMArgs,
+			ReplaceContainerID:        req.ReplaceContainerID,
 		}); err != nil {
 			appendAuditEvent(auditEvent{
 				Action:  "model_deploy",
@@ -539,6 +554,19 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 			Params:  auditParams,
 			Summary: fmt.Sprintf("Deployed %s on port %d", req.Model, req.Port),
 		})
+		if req.ReplaceContainerID != "" {
+			appendAuditEvent(auditEvent{
+				Action:        "model_remove",
+				Result:        "success",
+				Model:         replaced.Model,
+				ContainerID:   req.ReplaceContainerID,
+				ContainerName: replaced.ContainerName,
+				Summary:       "Removed " + auditContainerDisplayName(req.ReplaceContainerID, replaced),
+			})
+			auditedServerAPIKeyDeletes(cleanupModelStateForActiveModel(replaced))
+		}
+		// A container removed outside the manager can leave its key behind.
+		removeServerAPIKeyByPort(req.Port)
 		// Persist the per-server API key against the container name we just
 		// created. The proxy and the per-server-key map both use this name
 		// as a stable identifier, so the routing table alone is not enough.
@@ -610,14 +638,15 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 			writeAPIError(w, err)
 			return
 		}
-		removedKeys := cleanupModelStateForPort(req.Port)
+		// The container still needs its per-server API key when it is started
+		// again, so the key is only deleted when the container is removed.
+		releaseRouteForPort(req.Port)
 		appendAuditEvent(auditEvent{
 			Action:  "model_stop",
 			Result:  "success",
 			Port:    req.Port,
 			Summary: fmt.Sprintf("Stopped server on port %d", req.Port),
 		})
-		auditedServerAPIKeyDeletes(removedKeys)
 		syncMonitoringTargets(opts.Monitoring)
 		writeJSON(w, map[string]string{"status": "stopped"})
 	}))
@@ -854,7 +883,11 @@ func registerAPIRoutes(mux *http.ServeMux, apiHandler func(http.HandlerFunc) htt
 		}
 		logs, err := api.GetContainerLogs(containerID)
 		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to fetch logs: %v", err))
+			status := http.StatusInternalServerError
+			if api.IsValidationError(err) {
+				status = http.StatusNotFound
+			}
+			writeJSONError(w, status, fmt.Sprintf("failed to fetch logs: %v", err))
 			return
 		}
 		writeJSON(w, map[string]string{"logs": logs})
@@ -960,6 +993,9 @@ func registerStaticRoutes(mux *http.ServeMux) {
 func runDashboard(opts dashboardOptions) {
 	if err := operationalPreflight(); err != nil {
 		log.Fatalf("dashboard prerequisites failed: %v", err)
+	}
+	if err := checkSettingsReadable(); err != nil {
+		log.Fatalf("dashboard cannot start: %v", err)
 	}
 	hostAddr, err := api.ValidateLocalBindIP(opts.Host)
 	if err != nil {

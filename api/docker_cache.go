@@ -421,11 +421,12 @@ func DownloadModel(model string, hfCache string, hfToken string) (string, error)
 		excludes = info.DownloadExcludes
 	}
 
+	if err := pullVLLMImage(); err != nil {
+		return "", fmt.Errorf("failed to start download container: failed to ensure vLLM image: %v", err)
+	}
+
 	var containerID string
 	err = withDockerClient(execTimeoutStart, func(ctx context.Context, cli *dockerclient.Client) error {
-		if err := ensureDockerImage(ctx, cli, VLLMImage); err != nil {
-			return fmt.Errorf("failed to ensure vLLM image: %v", err)
-		}
 		// Clear finished download containers for this model so a retry
 		// starts clean.
 		for _, old := range downloadContainersForModel(containers, model) {

@@ -4,10 +4,12 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,7 +33,6 @@ type Settings struct {
 	HFCache                 string            `json:"hf_cache"`
 	HFToken                 string            `json:"hf_token"`
 	VLLMAPIKey              string            `json:"vllm_api_key"`
-	InferenceAPIKey         string            `json:"inference_api_key"`
 	ProxyUsers              []ProxyUser       `json:"proxy_users,omitempty"`
 	EnableCUDACompatibility bool              `json:"enable_cuda_compatibility"`
 	HFHubOffline            bool              `json:"hf_hub_offline"`
@@ -62,7 +63,6 @@ type SettingsStatus struct {
 	VLLMAPIKeySet            bool     `json:"vllm_api_key_set"`
 	VLLMAPIKeySuffix         string   `json:"vllm_api_key_suffix,omitempty"`
 	VLLMAPIKeyContainerCount int      `json:"vllm_api_key_container_count"`
-	InferenceAPIKeySet       bool     `json:"inference_api_key_set"`
 	ProxyEnabled             bool     `json:"proxy_enabled"`
 	EnableCUDACompatibility  bool     `json:"enable_cuda_compatibility"`
 	HFHubOffline             bool     `json:"hf_hub_offline"`
@@ -89,8 +89,6 @@ type SettingsUpdate struct {
 	ClearHFToken            bool
 	VLLMAPIKey              string
 	ClearVLLMAPIKey         bool
-	InferenceAPIKey         string
-	ClearInferenceAPIKey    bool
 	EnableCUDACompatibility *bool
 	HFHubOffline            *bool
 	VLLMImage               *string
@@ -178,32 +176,52 @@ func normalizeSettings(s Settings) Settings {
 	return s
 }
 
-func loadSettingsFromDisk() Settings {
+// loadSettingsFromDisk falls back to defaults only when the file does not
+// exist. Any other failure is returned, so a caller never saves defaults over
+// settings it could not read.
+func loadSettingsFromDisk() (Settings, error) {
 	s := defaultSettings()
 	path := settingsFilePath()
 	data, err := os.ReadFile(path)
-	if err == nil {
-		if err := json.Unmarshal(data, &s); err != nil {
-			log.Printf("[SETTINGS] warning: failed to parse %s: %v", path, err)
-		}
+	if errors.Is(err, os.ErrNotExist) {
+		return normalizeSettings(s), nil
 	}
-	return normalizeSettings(s)
+	if err != nil {
+		return Settings{}, fmt.Errorf("failed to read settings: %w", err)
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return Settings{}, fmt.Errorf("failed to parse %s: %w", path, err)
+	}
+	return normalizeSettings(s), nil
 }
 
-func loadAndCacheSettingsLocked() {
-	settingsCache = loadSettingsFromDisk()
+// loadAndCacheSettingsLocked keeps the previous cache when the load fails.
+func loadAndCacheSettingsLocked() error {
+	s, err := loadSettingsFromDisk()
+	if err != nil {
+		return err
+	}
+	settingsCache = s
 	settingsCacheLoaded = true
 	seedMissingProxyRequestCounts(settingsCache.ProxyUsers)
+	return nil
 }
 
-func refreshSettingsCacheFromDiskIfPresentLocked() {
-	if _, err := os.Stat(settingsFilePath()); err == nil {
-		loadAndCacheSettingsLocked()
-		return
+// refreshSettingsCacheFromDiskIfPresentLocked must succeed before any change is
+// saved; on error the caller must not write settings.
+func refreshSettingsCacheFromDiskIfPresentLocked() error {
+	if _, err := os.Stat(settingsFilePath()); errors.Is(err, os.ErrNotExist) && settingsCacheLoaded {
+		return nil
 	}
-	if !settingsCacheLoaded {
-		loadAndCacheSettingsLocked()
-	}
+	return loadAndCacheSettingsLocked()
+}
+
+// checkSettingsReadable lets the dashboard and CLI stop early instead of
+// running on defaults when settings.json exists but cannot be used.
+func checkSettingsReadable() error {
+	settingsCacheMu.Lock()
+	defer settingsCacheMu.Unlock()
+	return refreshSettingsCacheFromDiskIfPresentLocked()
 }
 
 // getSettings returns a deep copy of the current settings under a read lock so
@@ -216,7 +234,10 @@ func getSettings() Settings {
 		settingsCacheMu.RUnlock()
 		settingsCacheMu.Lock()
 		if !settingsCacheLoaded {
-			loadAndCacheSettingsLocked()
+			if err := loadAndCacheSettingsLocked(); err != nil {
+				log.Printf("[SETTINGS] warning: %v", err)
+				settingsCache = normalizeSettings(defaultSettings())
+			}
 		}
 		settingsCacheMu.Unlock()
 		settingsCacheMu.RLock()
@@ -249,6 +270,10 @@ func saveSettingsLocked(s Settings) error {
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
 		return err
 	}
+	if err := matchStateDirOwner(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
@@ -256,6 +281,24 @@ func saveSettingsLocked(s Settings) error {
 	settingsCache = s
 	settingsCacheLoaded = true
 	return nil
+}
+
+// matchStateDirOwner gives a file written by root to the owner of its
+// directory, so `sudo vllm-manager settings set` does not leave a settings.json
+// that the service user cannot read.
+func matchStateDirOwner(path string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	info, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	return os.Chown(path, int(stat.Uid), int(stat.Gid))
 }
 
 func secretSuffix(value string) string {
@@ -293,7 +336,6 @@ func getSettingsStatus() SettingsStatus {
 		VLLMAPIKeySet:            s.VLLMAPIKey != "",
 		VLLMAPIKeySuffix:         secretSuffix(s.VLLMAPIKey),
 		VLLMAPIKeyContainerCount: vllmKeyContainerCount,
-		InferenceAPIKeySet:       s.InferenceAPIKey != "",
 		EnableCUDACompatibility:  s.EnableCUDACompatibility,
 		HFHubOffline:             s.HFHubOffline,
 		VLLMImage:                s.VLLMImage,
@@ -358,14 +400,6 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		req.ServerBindIP = &normalized
 	}
 
-	inferenceAPIKey, err := normalizeVLLMAPIKey(req.InferenceAPIKey)
-	if err != nil {
-		return Settings{}, err
-	}
-	if req.ClearInferenceAPIKey && inferenceAPIKey != "" {
-		return Settings{}, newAppError(http.StatusBadRequest, "Cannot set and clear the Inference API key in the same request")
-	}
-
 	stat, err := os.Stat(hfCache)
 	if err != nil || !stat.IsDir() {
 		return Settings{}, newAppError(http.StatusBadRequest, "Cache directory does not exist or is not a folder: %s", hfCache)
@@ -381,20 +415,15 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		}
 	}
 
-	s := Settings{
-		HFCache:                 hfCache,
-		HFToken:                 current.HFToken,
-		VLLMAPIKey:              current.VLLMAPIKey,
-		InferenceAPIKey:         current.InferenceAPIKey,
-		EnableCUDACompatibility: current.EnableCUDACompatibility,
-		HFHubOffline:            current.HFHubOffline,
-		RoutingTable:            current.RoutingTable,
-		ServerAPIKeys:           current.ServerAPIKeys,
-		ProxyUsers:              current.ProxyUsers,
-		Heartbeat:               current.Heartbeat,
-		VLLMImage:               current.VLLMImage,
-		ServerBindIP:            current.ServerBindIP,
+	// The checks above can take seconds, so apply the requested fields to the
+	// settings as they are now, not to the copy read at the start.
+	settingsCacheMu.Lock()
+	defer settingsCacheMu.Unlock()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		return Settings{}, newAppError(http.StatusInternalServerError, "failed to save settings: %v", err)
 	}
+	s := cloneSettings(settingsCache)
+	s.HFCache = hfCache
 	if req.VLLMImage != nil {
 		s.VLLMImage = *req.VLLMImage
 	}
@@ -411,11 +440,6 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 	} else if vllmAPIKey != "" {
 		s.VLLMAPIKey = vllmAPIKey
 	}
-	if req.ClearInferenceAPIKey {
-		s.InferenceAPIKey = ""
-	} else if inferenceAPIKey != "" {
-		s.InferenceAPIKey = inferenceAPIKey
-	}
 	if req.EnableCUDACompatibility != nil {
 		s.EnableCUDACompatibility = *req.EnableCUDACompatibility
 	}
@@ -423,7 +447,7 @@ func updateSettings(req SettingsUpdate) (Settings, error) {
 		s.HFHubOffline = *req.HFHubOffline
 	}
 
-	if err := saveSettings(s); err != nil {
+	if err := saveSettingsLocked(s); err != nil {
 		return Settings{}, newAppError(http.StatusInternalServerError, "failed to save settings: %v", err)
 	}
 	return s, nil
@@ -537,7 +561,9 @@ func createProxyUser(username string) (ProxyUser, error) {
 
 	settingsCacheMu.Lock()
 	defer settingsCacheMu.Unlock()
-	refreshSettingsCacheFromDiskIfPresentLocked()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		return ProxyUser{}, newAppError(http.StatusInternalServerError, "failed to save proxy user: %v", err)
+	}
 	for _, user := range settingsCache.ProxyUsers {
 		if strings.EqualFold(user.Username, username) {
 			return ProxyUser{}, newAppError(http.StatusConflict, "proxy user %q already exists", username)
@@ -573,7 +599,9 @@ func revokeProxyUser(username string) error {
 	}
 	settingsCacheMu.Lock()
 	defer settingsCacheMu.Unlock()
-	refreshSettingsCacheFromDiskIfPresentLocked()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		return newAppError(http.StatusInternalServerError, "failed to revoke proxy user: %v", err)
+	}
 	next := settingsCache.ProxyUsers[:0]
 	removed := false
 	for _, user := range settingsCache.ProxyUsers {
@@ -670,7 +698,9 @@ func resetProxyRequestCounts(users []ProxyUser) {
 func flushProxyRequestCounts() error {
 	settingsCacheMu.Lock()
 	defer settingsCacheMu.Unlock()
-	refreshSettingsCacheFromDiskIfPresentLocked()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		return err
+	}
 	return saveSettingsLocked(settingsCache)
 }
 
@@ -715,22 +745,56 @@ func sortedServerAPIKeyNames(keys map[string]string) []string {
 func upsertRoute(model string, port int) {
 	settingsCacheMu.Lock()
 	defer settingsCacheMu.Unlock()
-	refreshSettingsCacheFromDiskIfPresentLocked()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		log.Printf("[SETTINGS] warning: %v", err)
+		return
+	}
 	settingsCache.RoutingTable[model] = port
 	_ = saveSettingsLocked(settingsCache)
 }
 
 // removeRouteByPort removes any routing entry whose value equals port.
-func removeRouteByPort(port int) {
+// It returns the model names that lost their route.
+func removeRouteByPort(port int) []string {
 	settingsCacheMu.Lock()
 	defer settingsCacheMu.Unlock()
-	refreshSettingsCacheFromDiskIfPresentLocked()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		log.Printf("[SETTINGS] warning: %v", err)
+		return nil
+	}
+	var removed []string
 	for model, p := range settingsCache.RoutingTable {
 		if p == port {
 			delete(settingsCache.RoutingTable, model)
+			removed = append(removed, model)
 		}
 	}
 	_ = saveSettingsLocked(settingsCache)
+	return removed
+}
+
+var listManagedModels = api.ListManagedModels
+
+// releaseRouteForPort drops the route of a server that stopped and points the
+// model at another running copy when there is one. Other routes are untouched.
+func releaseRouteForPort(port int) {
+	removed := removeRouteByPort(port)
+	if len(removed) == 0 {
+		return
+	}
+	models, err := listManagedModels()
+	if err != nil {
+		log.Printf("[SETTINGS] warning: failed to look for another copy of %v: %v", removed, err)
+		return
+	}
+	live := buildRoutingTableFromActiveModels(filterDashboardModels(models, true))
+	for _, model := range removed {
+		for liveModel, livePort := range live {
+			if api.NormalizeModelKeyForMatch(liveModel) == api.NormalizeModelKeyForMatch(model) {
+				upsertRoute(liveModel, livePort)
+			}
+		}
+	}
 }
 
 // upsertServerAPIKey records the API key for a specific container (named
@@ -742,7 +806,10 @@ func upsertServerAPIKey(containerName string, apiKey string) {
 	}
 	settingsCacheMu.Lock()
 	defer settingsCacheMu.Unlock()
-	refreshSettingsCacheFromDiskIfPresentLocked()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		log.Printf("[SETTINGS] warning: %v", err)
+		return
+	}
 	if settingsCache.ServerAPIKeys == nil {
 		settingsCache.ServerAPIKeys = map[string]string{}
 	}
@@ -756,7 +823,10 @@ func upsertServerAPIKey(containerName string, apiKey string) {
 func removeServerAPIKey(containerName string) bool {
 	settingsCacheMu.Lock()
 	defer settingsCacheMu.Unlock()
-	refreshSettingsCacheFromDiskIfPresentLocked()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		log.Printf("[SETTINGS] warning: %v", err)
+		return false
+	}
 	if settingsCache.ServerAPIKeys == nil {
 		return false
 	}
@@ -774,7 +844,10 @@ func removeServerAPIKeyByPort(port int) []string {
 	removed := []string{}
 	settingsCacheMu.Lock()
 	defer settingsCacheMu.Unlock()
-	refreshSettingsCacheFromDiskIfPresentLocked()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		log.Printf("[SETTINGS] warning: %v", err)
+		return removed
+	}
 	if settingsCache.ServerAPIKeys == nil {
 		return removed
 	}
@@ -790,7 +863,7 @@ func removeServerAPIKeyByPort(port int) []string {
 }
 
 func cleanupModelStateForPort(port int) []string {
-	removeRouteByPort(port)
+	releaseRouteForPort(port)
 	return removeServerAPIKeyByPort(port)
 }
 
@@ -806,18 +879,6 @@ func cleanupModelStateForActiveModel(model api.ActiveModel) []string {
 	}
 	sort.Strings(removed)
 	return removed
-}
-
-func cleanupModelStateForContainerID(containerID string) {
-	model, ok, err := api.GetManagedModelByContainerID(containerID)
-	if err != nil {
-		log.Printf("[SETTINGS] warning: failed to resolve managed container %s for state cleanup: %v", containerID, err)
-		return
-	}
-	if !ok {
-		return
-	}
-	cleanupModelStateForActiveModel(model)
 }
 
 func parseActiveModelPort(model api.ActiveModel) (int, bool) {
@@ -886,7 +947,9 @@ func buildRoutingTableFromActiveModels(models []api.ActiveModel) map[string]int 
 func replaceRoutingTable(table map[string]int) error {
 	settingsCacheMu.Lock()
 	defer settingsCacheMu.Unlock()
-	refreshSettingsCacheFromDiskIfPresentLocked()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		return err
+	}
 	settingsCache.RoutingTable = cloneRoutingTable(table)
 	return saveSettingsLocked(settingsCache)
 }
@@ -921,7 +984,9 @@ func reconcileRoutingTable(exposure string) {
 func writeHeartbeat(pid int, seen time.Time) error {
 	settingsCacheMu.Lock()
 	defer settingsCacheMu.Unlock()
-	refreshSettingsCacheFromDiskIfPresentLocked()
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		return err
+	}
 	if settingsCache.Heartbeat == nil {
 		settingsCache.Heartbeat = &Heartbeat{}
 	}
@@ -938,21 +1003,15 @@ func clearHeartbeat() {
 	if !settingsCacheLoaded {
 		return
 	}
+	if err := refreshSettingsCacheFromDiskIfPresentLocked(); err != nil {
+		log.Printf("[SETTINGS] failed to write settings while clearing heartbeat: %v", err)
+		return
+	}
 	if settingsCache.Heartbeat == nil {
 		return
 	}
 	settingsCache.Heartbeat = nil
-	data, err := json.Marshal(settingsCache)
-	if err != nil {
-		log.Printf("[SETTINGS] failed to marshal settings while clearing heartbeat: %v", err)
-		return
-	}
-	path := settingsFilePath()
-	if err := ensureRuntimeDir(path, 0o750); err != nil {
-		log.Printf("[SETTINGS] failed to prepare settings directory while clearing heartbeat: %v", err)
-		return
-	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := saveSettingsLocked(settingsCache); err != nil {
 		log.Printf("[SETTINGS] failed to write settings while clearing heartbeat: %v", err)
 		return
 	}

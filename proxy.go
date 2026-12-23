@@ -168,16 +168,28 @@ func handleV1Models(w http.ResponseWriter, table map[string]int) {
 	})
 }
 
+// certRenewBefore is generous because certificates are only checked when the
+// dashboard starts, and it can then run for months.
+const certRenewBefore = 90 * 24 * time.Hour
+
 func ensureCerts(certFile, keyFile string) error {
 	if _, err := os.Stat(certFile); err == nil {
 		if _, err := os.Stat(keyFile); err == nil {
-			if subject, subjErr := readCertSubject(certFile); subjErr == nil && subject != "vLLM GPU Manager" {
+			subject, notAfter, subjErr := readCertInfo(certFile)
+			if subjErr == nil && subject == "vLLM GPU Manager" && time.Until(notAfter) < certRenewBefore {
+				log.Printf("[PROXY] certificate %s expires at %s; generating a new one", certFile, notAfter.Format(time.RFC3339))
+				return generateCerts(certFile, keyFile)
+			}
+			if subjErr == nil && subject != "vLLM GPU Manager" {
 				log.Printf("[PROXY] warning: %s exists but is not a vllm-manager certificate (subject=%q); leaving in place. Regenerate manually if you want a vllm-manager cert.", certFile, subject)
 			}
 			return nil
 		}
 	}
+	return generateCerts(certFile, keyFile)
+}
 
+func generateCerts(certFile, keyFile string) error {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return err
@@ -241,25 +253,25 @@ func ensureCerts(certFile, keyFile string) error {
 	return nil
 }
 
-// readCertSubject returns the Organization of the first CERTIFICATE PEM block
-// in the file, or an error if it cannot be parsed.
-func readCertSubject(certFile string) (string, error) {
+// readCertInfo returns the Organization and expiry of the first CERTIFICATE PEM
+// block in the file, or an error if it cannot be parsed.
+func readCertInfo(certFile string) (string, time.Time, error) {
 	data, err := os.ReadFile(certFile)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return "", fmt.Errorf("no PEM block found in %s", certFile)
+		return "", time.Time{}, fmt.Errorf("no PEM block found in %s", certFile)
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if len(cert.Subject.Organization) == 0 {
-		return "", nil
+		return "", cert.NotAfter, nil
 	}
-	return cert.Subject.Organization[0], nil
+	return cert.Subject.Organization[0], cert.NotAfter, nil
 }
 
 // lookupServerAPIKeyByPort returns the per-server API key whose container

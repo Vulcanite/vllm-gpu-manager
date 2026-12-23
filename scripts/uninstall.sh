@@ -90,8 +90,16 @@ if "${SUDO[@]}" test -d "$hf_cache"; then
   fi
   if [ -z "$remaining_model" ] && \
     confirm "$REMOVE_MODEL_CACHE" "Remove remaining Hugging Face cache metadata under $hf_cache?"; then
-    if [ -n "$hf_cache" ] && [ "$hf_cache" != "/" ]; then
+    if [[ "$hf_cache" == /var/lib/vllm-manager/* ]]; then
       "${SUDO[@]}" rm -rf -- "$hf_cache"
+    elif [ -n "$hf_cache" ] && [ "$hf_cache" != "/" ]; then
+      # A cache outside the manager's own directory can hold datasets, tokens or
+      # unrelated files, so only known metadata and empty directories are removed.
+      "${SUDO[@]}" rm -rf -- "$hf_cache/hub/.locks"
+      "${SUDO[@]}" rm -f -- "$hf_cache/hub/version.txt" "$hf_cache/hub/CACHEDIR.TAG"
+      "${SUDO[@]}" rmdir -- "$hf_cache/hub" 2>/dev/null || true
+      "${SUDO[@]}" rmdir -- "$hf_cache" 2>/dev/null || \
+        echo "Preserving other files under $hf_cache."
     else
       echo "Warning: refusing to remove unsafe Hugging Face cache path: $hf_cache" >&2
     fi

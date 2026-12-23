@@ -88,8 +88,6 @@ export const SettingsPage = ({ fetchData, notify, proxyEnabled = false }) => {
     clear_hf_token: false,
     vllm_api_key: '',
     clear_vllm_api_key: false,
-    inference_api_key: '',
-    clear_inference_api_key: false,
     enable_cuda_compatibility: enableCUDACompatibility,
     hf_hub_offline: hfHubOffline,
     vllm_image: vllmImage.trim(),

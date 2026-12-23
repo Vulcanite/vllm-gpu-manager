@@ -114,6 +114,9 @@ type LaunchConfig struct {
 	ContainerExposure         string
 	ServerAPIKey              string
 	ExtraVLLMArgs             []string
+	// ReplaceContainerID is a stopped server container that the new one takes
+	// over from. It is removed only after the new container has started.
+	ReplaceContainerID string
 }
 
 type DownloadedModel struct {

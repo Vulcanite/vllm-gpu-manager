@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -39,12 +41,17 @@ type startManagedServerArgs struct {
 	gpuFlag                 string
 	cpuOffloadGBValue       int
 	closeReservedPort       func()
+	replace                 *managedVLLMContainer
 }
+
+// errVLLMImageMissing tells StartModel to pull the image outside launchMu.
+var errVLLMImageMissing = errors.New("vLLM image is not available locally")
 
 var (
 	snapshotManagedContainersFn = snapshotManagedVLLMContainers
 	startManagedServerFn        = startManagedServerContainer
 	restartContainerFn          = restartManagedContainer
+	pullVLLMImageFn             = pullVLLMImage
 )
 
 func validateGPUSelection(gpus int, gpuIds string) (string, []GPUInfo, error) {
@@ -512,6 +519,12 @@ func activeModelsNoHealth() ([]ActiveModel, error) {
 		return nil, err
 	}
 	return activeModelsFromContainers(containers), nil
+}
+
+// ListManagedModels returns every managed server container, running or stopped,
+// without readiness probes.
+func ListManagedModels() ([]ActiveModel, error) {
+	return activeModelsNoHealth()
 }
 
 // GetManagedModelByContainerID returns metadata for a managed serving
@@ -1063,7 +1076,21 @@ func NormalizeModelKeyForMatch(model string) string {
 	return model
 }
 
+// StartModel launches a server container. A missing vLLM image is pulled without
+// holding launchMu, so other launches and restarts are not blocked, and then
+// every check runs again because GPUs and ports may have been taken meanwhile.
 func StartModel(cfg LaunchConfig) error {
+	err := startModel(cfg)
+	if !errors.Is(err, errVLLMImageMissing) {
+		return err
+	}
+	if err := pullVLLMImageFn(); err != nil {
+		return fmt.Errorf("failed to ensure vLLM image: %v", err)
+	}
+	return startModel(cfg)
+}
+
+func startModel(cfg LaunchConfig) error {
 	hfCache := NormalizeHFHome(cfg.HFCache)
 	if hfCache == "" {
 		return validationError("hugging face cache directory is required")
@@ -1155,6 +1182,26 @@ func StartModel(cfg LaunchConfig) error {
 	snapshot, err := snapshotManagedContainersFn()
 	if err != nil {
 		return fmt.Errorf("failed to inspect existing containers before starting model: %v", err)
+	}
+
+	var replace *managedVLLMContainer
+	if cfg.ReplaceContainerID != "" {
+		target, ok := findManagedContainer(snapshot, cfg.ReplaceContainerID)
+		if !ok || !isManagedServerContainer(target.labels) {
+			return validationError("container %s is not managed by vllm-manager", cfg.ReplaceContainerID)
+		}
+		if target.state == "running" || target.state == "paused" || target.state == "restarting" {
+			return validationError("container %s is %s; stop it before updating", cfg.ReplaceContainerID, target.state)
+		}
+		replace = &target
+		// The replaced container gives up its name and port to the new one.
+		others := make([]managedVLLMContainer, 0, len(snapshot))
+		for _, vc := range snapshot {
+			if vc.id != target.id {
+				others = append(others, vc)
+			}
+		}
+		snapshot = others
 	}
 
 	if downloadName := downloadContainerForModel(snapshot, model); downloadName != "" {
@@ -1361,7 +1408,37 @@ func StartModel(cfg LaunchConfig) error {
 		gpuFlag:                 gpuFlag,
 		cpuOffloadGBValue:       cpuOffloadGBValue,
 		closeReservedPort:       closeReservedPort,
+		replace:                 replace,
 	})
+}
+
+// setAsideReplacedContainer frees the name of the container being replaced.
+// restore gives the name back when the new container cannot be started; remove
+// deletes the old container once the new one is running.
+func setAsideReplacedContainer(ctx context.Context, cli *dockerclient.Client, replace *managedVLLMContainer) (restore func(), remove func(), err error) {
+	if replace == nil {
+		return func() {}, func() {}, nil
+	}
+	asideName := replace.name + "-replaced"
+	logDockerAPI("container rename", replace.name, asideName)
+	if _, err := cli.ContainerRename(ctx, replace.id, dockerclient.ContainerRenameOptions{NewName: asideName}); err != nil {
+		return nil, nil, fmt.Errorf("failed to set aside container %s: %v", replace.name, err)
+	}
+	restore = func() {
+		restoreCtx, cancel := context.WithTimeout(context.Background(), execTimeoutShort)
+		defer cancel()
+		logDockerAPI("container rename", asideName, replace.name)
+		if _, err := cli.ContainerRename(restoreCtx, replace.id, dockerclient.ContainerRenameOptions{NewName: replace.name}); err != nil {
+			logDockerMessage("WARNING: failed to rename container %s back to %s: %v", asideName, replace.name, err)
+		}
+	}
+	remove = func() {
+		logDockerAPI("container remove", replace.id, "force=false")
+		if _, err := cli.ContainerRemove(ctx, replace.id, dockerclient.ContainerRemoveOptions{}); err != nil {
+			logDockerMessage("WARNING: failed to remove replaced container %s: %v", asideName, err)
+		}
+	}
+	return restore, remove, nil
 }
 
 func startManagedServerContainer(args startManagedServerArgs) error {
@@ -1383,7 +1460,10 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 	cmd := buildVLLMServeArgs(args.launchSpec, args.effectiveAPIKey)
 
 	return withDockerClient(execTimeoutStart, func(ctx context.Context, cli *dockerclient.Client) error {
-		if err := ensureDockerImage(ctx, cli, VLLMImage); err != nil {
+		logDockerAPI("image inspect", VLLMImage)
+		if _, err := cli.ImageInspect(ctx, VLLMImage); cerrdefs.IsNotFound(err) {
+			return errVLLMImageMissing
+		} else if err != nil {
 			return fmt.Errorf("failed to ensure vLLM image: %v", err)
 		}
 
@@ -1421,6 +1501,10 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 		}
 		networkMode := container.NetworkMode("bridge")
 
+		restoreReplaced, removeReplaced, err := setAsideReplacedContainer(ctx, cli, args.replace)
+		if err != nil {
+			return err
+		}
 		created, err := cli.ContainerCreate(ctx, dockerclient.ContainerCreateOptions{
 			Name: args.containerName,
 			Config: &container.Config{
@@ -1436,6 +1520,7 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 				NetworkMode:  networkMode,
 				PortBindings: portBinding,
 				Binds:        []string{fmt.Sprintf("%s:/hf_cache", args.hfCache)},
+				LogConfig:    serverLogConfig(ctx, cli),
 				Resources: container.Resources{
 					DeviceRequests: []container.DeviceRequest{dockerDeviceRequest(args.gpuFlag)},
 					Ulimits:        ulimits,
@@ -1443,18 +1528,21 @@ func startManagedServerContainer(args startManagedServerArgs) error {
 			},
 		})
 		if err != nil {
+			restoreReplaced()
 			return err
 		}
 		args.closeReservedPort()
 
 		logDockerAPI("container start", created.ID)
 		if _, err := cli.ContainerStart(ctx, created.ID, dockerclient.ContainerStartOptions{}); err != nil {
+			defer restoreReplaced()
 			logDockerAPI("container remove", created.ID, "force=true")
 			if _, removeErr := cli.ContainerRemove(context.Background(), created.ID, dockerclient.ContainerRemoveOptions{Force: true}); removeErr != nil {
 				return fmt.Errorf("failed to start container %s: %v (cleanup failed: %v)", created.ID, err, removeErr)
 			}
 			return fmt.Errorf("failed to start container %s: %v", created.ID, err)
 		}
+		removeReplaced()
 		return nil
 	})
 }

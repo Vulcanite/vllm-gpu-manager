@@ -17,6 +17,7 @@ type modelKVCacheEstimate struct {
 	Layers             int
 	KeyValueHeads      int
 	HeadDim            int
+	LatentDim          int // MLA models only: cached elements per token and layer
 	DTypeBytes         int
 	DefaultMaxModelLen int
 	ModelType          string
@@ -96,6 +97,10 @@ func (estimate modelKVCacheEstimate) fullBytesPerToken() uint64 {
 	if !estimate.isComplete() {
 		return 0
 	}
+	if estimate.LatentDim > 0 {
+		value, _ := estimate.latentBytesPerToken()
+		return value
+	}
 	value, ok := checkedMulUint64(
 		2,
 		uint64(estimate.Layers),
@@ -109,9 +114,23 @@ func (estimate modelKVCacheEstimate) fullBytesPerToken() uint64 {
 	return value
 }
 
+// latentBytesPerToken sizes the cache of multi-head latent attention (MLA, used
+// by DeepSeek V2/V3). vLLM stores one compressed vector per token and layer
+// instead of a key and a value per head, and every GPU keeps a full copy.
+func (estimate modelKVCacheEstimate) latentBytesPerToken() (uint64, bool) {
+	return checkedMulUint64(uint64(estimate.Layers), uint64(estimate.LatentDim), uint64(estimate.DTypeBytes))
+}
+
 func (estimate modelKVCacheEstimate) bytesPerTokenPerGPU(tensorParallelSize int) (uint64, error) {
 	if !estimate.isComplete() || tensorParallelSize <= 0 {
 		return 0, nil
+	}
+	if estimate.LatentDim > 0 {
+		value, ok := estimate.latentBytesPerToken()
+		if !ok {
+			return 0, validationError("KV cache size estimate overflows uint64 before applying max_model_len; increase tensor_parallel_size or use a smaller model")
+		}
+		return value, nil
 	}
 
 	kvHeadsPerGPU := ceilDiv(estimate.KeyValueHeads, tensorParallelSize)
@@ -437,6 +456,10 @@ func readModelKVCacheEstimate(data []byte) (modelKVCacheEstimate, error) {
 	estimate.KeyValueHeads = keyValueHeads
 	estimate.HeadDim = headDim
 	estimate.DTypeBytes = kvElementBytes(dtype)
+	if rank, ok := getConfigInt(config, root, "kv_lora_rank"); ok {
+		ropeDim, _ := getConfigInt(config, root, "qk_rope_head_dim")
+		estimate.LatentDim = rank + ropeDim
+	}
 
 	return estimate, nil
 }

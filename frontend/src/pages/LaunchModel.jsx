@@ -928,15 +928,10 @@ export const LaunchModel = ({ gpus, gpuError = '', downloadedModels, activeModel
   const executeStart = async () => {
     if (!launchConfirmData) return;
     const wasUpdate = Boolean(launchConfirmData.editTarget);
-    let removedOriginal = false;
     try {
       setLaunching(true);
       if (launchConfirmData.editTarget?.container_id) {
-        await removeModel(launchConfirmData.editTarget.container_id);
-        removedOriginal = true;
-        setEditTarget(null);
-        setEditOriginalPayload(null);
-        await startModel(launchConfirmData.payload);
+        await startModel({ ...launchConfirmData.payload, replace_container_id: launchConfirmData.editTarget.container_id });
         notify('Model server updated. It may take a few minutes to be ready.');
       } else {
         await startModel(launchConfirmData.payload);
@@ -948,10 +943,6 @@ export const LaunchModel = ({ gpus, gpuError = '', downloadedModels, activeModel
       fetchData();
       navigate('/');
     } catch (error) {
-      if (removedOriginal) {
-        setEditTarget(null);
-        setEditOriginalPayload(null);
-      }
       setLaunchError(getErrorDetail(error, wasUpdate ? 'Failed to update model server' : 'Failed to start model'));
       setLaunchConfirmData(null);
       setDeployModalOpen(true);

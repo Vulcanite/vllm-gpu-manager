@@ -43,6 +43,11 @@ func newCLICommand(out io.Writer, errOut io.Writer) *cobra.Command {
 		SilenceUsage:  true,
 		RunE:          showCommandHelp,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if commandUsesSettings(cmd) {
+				if err := checkSettingsReadable(); err != nil {
+					return err
+				}
+			}
 			if commandRequiresOperationalPreflight(cmd) {
 				return operationalPreflight()
 			}
@@ -234,6 +239,7 @@ func newModelStartCommand(opts *cliOptions) *cobra.Command {
 			}); err != nil {
 				return err
 			}
+			removeServerAPIKeyByPort(port)
 			upsertRoute(args[0], port)
 			return printMutationResult(*opts, map[string]interface{}{
 				"status":                      "started",
@@ -302,7 +308,7 @@ func newModelStopCommand(opts *cliOptions) *cobra.Command {
 			if err := api.StopModel(port); err != nil {
 				return err
 			}
-			cleanupModelStateForPort(port)
+			releaseRouteForPort(port)
 			return printMutationResult(*opts, map[string]interface{}{
 				"status": "stopped",
 				"port":   port,

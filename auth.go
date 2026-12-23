@@ -59,28 +59,28 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-func (a *dashboardAuth) loginAttemptsExceeded(ip string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	now := time.Now()
-	cutoff := now.Add(-loginRateLimitWindow)
-	attempts := a.loginAt[ip]
-	kept := attempts[:0]
-	for _, at := range attempts {
-		if at.After(cutoff) {
-			kept = append(kept, at)
-		}
-	}
-	a.loginAt[ip] = kept
-	return len(kept) >= loginRateLimitMax
-}
-
-func (a *dashboardAuth) recordLoginFailure(ip string) {
+// checkLogin applies the rate limit, compares the password and records a
+// failure under one lock, so parallel requests cannot all pass the limit.
+func (a *dashboardAuth) checkLogin(ip string, password string) (ok bool, limited bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
 	a.pruneLocked(now)
-	a.loginAt[ip] = append(a.loginAt[ip], now)
+	cutoff := now.Add(-loginRateLimitWindow)
+	recent := 0
+	for _, at := range a.loginAt[ip] {
+		if at.After(cutoff) {
+			recent++
+		}
+	}
+	if recent >= loginRateLimitMax {
+		return false, true
+	}
+	if subtle.ConstantTimeCompare([]byte(password), []byte(a.password)) != 1 {
+		a.loginAt[ip] = append(a.loginAt[ip], now)
+		return false, false
+	}
+	return true, false
 }
 
 func (a *dashboardAuth) lookupSession(token string) bool {
@@ -178,20 +178,18 @@ func (a *dashboardAuth) loginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := clientIP(r)
-	if a.loginAttemptsExceeded(ip) {
-		writeJSONError(w, http.StatusTooManyRequests, "too many login attempts")
-		return
-	}
-
 	var req struct {
 		Password string `json:"password"`
 	}
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(req.Password), []byte(a.password)) != 1 {
-		a.recordLoginFailure(ip)
+	ok, limited := a.checkLogin(clientIP(r), req.Password)
+	if limited {
+		writeJSONError(w, http.StatusTooManyRequests, "too many login attempts")
+		return
+	}
+	if !ok {
 		writeJSONError(w, http.StatusUnauthorized, "Invalid Password")
 		return
 	}
