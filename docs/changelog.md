@@ -11,6 +11,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [1.3.0] - 2026-12-24
+
+### Added
+- The Models page can edit and update a stopped server with new launch settings. The old container remains in place until the replacement starts successfully.
+- VRAM estimates now account for Multi-head Latent Attention (MLA) models, including DeepSeek V2 and V3.
+- Container logs for stopped servers are available through the dashboard and API.
+
+### Changed
+- When the vLLM image is not installed, the first launch pulls it outside the global launch lock, allowing other operations to continue; command imports can also map published Docker ports.
+- New model containers retain at most three 50 MB log files for Docker `json-file` or `local` logging.
+- Stopping a proxy-enabled model moves its route to another running copy of the same model when available.
+- Audit logs rotate at 10 MB, retaining the latest and previous log file.
+- Generated HTTPS certificates are renewed automatically when fewer than 90 days remain.
+
+### Fixed
+- The dashboard and `model`, `cache`, and `settings` commands stop with an error instead of replacing damaged or unreadable `settings.json` files.
+- Updating a stopped server preserves it if the replacement fails to start, and keeps per-server API keys until the container is removed.
+- Unmanaged containers no longer expose logs through the container log API.
+- Cleanup for an external Hugging Face cache preserves unrelated datasets and tokens while removing managed cache metadata.
+
+### Security
+- Dashboard JSON request bodies are limited to 1 MB to bound memory use.
+- Container log access is restricted to containers created by vLLM GPU Manager.
+
+---
+
 ## [1.2.0] - 2026-12-08
 
 ### Added
